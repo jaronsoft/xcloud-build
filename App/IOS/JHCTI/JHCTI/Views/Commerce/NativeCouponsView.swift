@@ -62,10 +62,15 @@ struct NativeCouponsView: View {
                 tabButton("mine", title: "我的券包")
             }.padding(.horizontal, 16)
             if tab == "claim", let claimFeedback {
-                couponWarning(title: claimFeedback.title, message: claimFeedback.message) {
-                    if claimFeedback != .rejected {
-                        Button("查看券包") { status = ""; switchTab("mine") }
-                            .buttonStyle(.bordered).tint(Brand.primary)
+                Group {
+                    if claimFeedback == .limitReached {
+                        couponLimitNotice
+                    } else {
+                        couponWarning(title: claimFeedback.title, message: claimFeedback.message) {
+                            if claimFeedback == .uncertain {
+                                Button("查看券包", action: openWallet).buttonStyle(.bordered).tint(Brand.primary)
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 16).padding(.top, 8)
@@ -244,7 +249,7 @@ struct NativeCouponsView: View {
 
         var title: String {
             switch self {
-            case .limitReached: "已领满本活动的券"
+            case .limitReached: "已达本活动领取上限"
             case .uncertain: "暂未确认是否领到"
             case .rejected: "本次未能领券"
             }
@@ -252,11 +257,46 @@ struct NativeCouponsView: View {
 
         var message: String {
             switch self {
-            case .limitReached: "你已领完本活动每人可领的张数，可到「我的券包」查看。"
+            case .limitReached: ""
             case .uncertain: "请先查看「我的券包」。如果没有这张券，可以回到活动再试一次。"
             case .rejected: "请刷新活动后再试。"
             }
         }
+    }
+
+    private var couponLimitNotice: some View {
+        let title = Label(CouponClaimFeedback.limitReached.title, systemImage: "info.circle")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Brand.ink)
+        let action = Button(action: openWallet) {
+            Text("查看券包")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Brand.ink)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.white, in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                title.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                action.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                title
+                action
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+        .background(Brand.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func openWallet() {
+        status = ""
+        switchTab("mine")
     }
 
     private func couponWarning<Actions: View>(title: String, message: String,

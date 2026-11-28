@@ -53,7 +53,7 @@ struct NativeProfileWorkAccessSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("用户场景").font(.system(size: NativeTypography.size(14), weight: .semibold)).foregroundStyle(Brand.muted)
+            NativeProfileCategoryHeading(title: "用户场景", icon: "briefcase", secondary: true)
             Text("个人使用").font(.system(size: NativeTypography.size(18), weight: .semibold)).foregroundStyle(Brand.ink)
             Text("不同场景会显示不同功能，账号权限不变。")
                 .font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.muted)
@@ -84,7 +84,7 @@ struct NativeProfileCommonServicesSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
-            Text("常用服务").font(.system(size: 14, weight: .semibold)).foregroundStyle(Brand.muted)
+            NativeProfileCategoryHeading(title: "常用服务", icon: "square.grid.2x2", secondary: true)
             HStack(spacing: 6) {
                 service("我的订单", note: "商城与预订")
                 service("我的票券", note: "门票与凭证")
@@ -128,19 +128,37 @@ struct NativeProfileCommonServicesSection: View {
 
 struct NativeProfileSettingsGroup<Content: View>: View {
     let title: String
+    let icon: String
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title)
-                .font(.system(size: NativeTypography.size(14), weight: .semibold))
-                .foregroundStyle(Brand.ink)
-                .accessibilityAddTraits(.isHeader)
+            NativeProfileCategoryHeading(title: title, icon: icon)
                 .padding(.bottom, 5)
             content()
         }
         .padding(13)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.white, in: RoundedRectangle(cornerRadius: 11))
+    }
+}
+
+struct NativeProfileCategoryHeading: View {
+    let title: String
+    let icon: String
+    var secondary = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: NativeTypography.configuredSize(14), weight: .medium))
+                .frame(width: NativeTypography.configuredSize(16))
+                .foregroundStyle(Brand.primary)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.system(size: secondary ? NativeTypography.configuredSize(14) : NativeTypography.size(14), weight: .semibold))
+                .foregroundStyle(secondary ? Brand.muted : Brand.ink)
+                .accessibilityAddTraits(.isHeader)
+        }
     }
 }

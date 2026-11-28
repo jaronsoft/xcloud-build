@@ -19,6 +19,7 @@ struct ProfileView: View {
     @ObservedObject var store: SessionStore
     let couponCenterRequested: Bool
     let onCouponCenterRequestHandled: () -> Void
+    private let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
     @StateObject private var profileRuntime: NativeProfileSummaryRuntime
     @State private var aboutOpen = false
     @State var authOpen = false
@@ -176,7 +177,7 @@ struct ProfileView: View {
     var body: some View {
         NavigationStack {
             if aboutOpen {
-                NativeProfileAboutView(store: store) { aboutOpen = false }
+                NativeProfileAboutView(store: store, currentVersion: currentVersion) { aboutOpen = false }
             } else if !authOpen {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
@@ -194,7 +195,7 @@ struct ProfileView: View {
                         )
                         if store.session == nil {
                         VStack(alignment: .leading, spacing: 9) {
-                            Text("文旅账号").font(.system(size: 16, weight: .semibold))
+                            NativeProfileCategoryHeading(title: "文旅账号", icon: "person.crop.circle")
                             Text(loginPrompt)
                                 .font(.system(size: 14)).foregroundStyle(Brand.muted)
                             Button("注册或登录") { authOpen = true }
@@ -222,30 +223,30 @@ struct ProfileView: View {
                             NativeProfileWorkAccessSection(workAccess: profileRuntime.workAccess, onSelect: openWorkAccess)
                         }
                         if store.session != nil {
-                            NativeProfileSettingsGroup(title: "账号与安全") {
-                                profileInfoRow("账号资料与管理", detail: "›") { authOpen = true }
-                                profileInfoRow("实名状态", detail: "登记或查看 ›") { identityConsentOpen = true }
+                            NativeProfileSettingsGroup(title: "账号与安全", icon: "lock.shield") {
+                                profileInfoRow("账号管理") { authOpen = true }
+                                profileInfoRow("实名资料与授权") { identityConsentOpen = true }
                             }
                             .disabled(loggingOut)
                         }
-                        NativeProfileSettingsGroup(title: "协议与隐私") {
-                            profileInfoRow("用户服务协议", detail: termsAgreement == nil ? "暂不可用" : "查看 ›",
+                        NativeProfileSettingsGroup(title: "协议与隐私", icon: "doc.text") {
+                            profileInfoRow("用户服务协议", detail: termsAgreement == nil ? "暂不可用" : nil,
                                            enabled: termsAgreement != nil) {
                                 shownAgreement = termsAgreement
                             }
-                            profileInfoRow("隐私政策", detail: privacyAgreement == nil ? "暂不可用" : "查看 ›",
+                            profileInfoRow("隐私政策", detail: privacyAgreement == nil ? "暂不可用" : nil,
                                            enabled: privacyAgreement != nil) {
                                 shownAgreement = privacyAgreement
                             }
                         }
-                        NativeProfileSettingsGroup(title: "应用设置") {
-                            profileInfoRow("清理缓存", detail: "\(ByteCountFormatter.string(fromByteCount: Int64(cacheBytes), countStyle: .file))  管理 ›") {
+                        NativeProfileSettingsGroup(title: "应用设置", icon: "gearshape") {
+                            profileInfoRow("清理缓存", detail: ByteCountFormatter.string(fromByteCount: Int64(cacheBytes), countStyle: .file)) {
                                 clearImageCacheSelected = true
                                 clearDataCacheSelected = true
                                 clearOtherCacheSelected = true
                                 cacheManagementOpen = true
                             }
-                            profileInfoRow("关于悦行江都", detail: "版本信息  \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—") ›") {
+                            profileInfoRow("关于悦行江都", detail: "当前版本 \(currentVersion)") {
                                 aboutOpen = true
                             }
                         }
@@ -273,21 +274,27 @@ struct ProfileView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        Button("‹ 返回个人中心") { authOpen = false }
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(Brand.primary)
-                            .disabled(busy || sendingPhoneCode)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("文旅账号")
-                                .font(.system(size: 24, weight: .bold, design: .serif))
-                                .foregroundStyle(Brand.ink)
-                            if store.session == nil {
+                        if store.session != nil {
+                            HStack(spacing: 10) {
+                                Button { authOpen = false } label: {
+                                    Image(systemName: "chevron.backward").font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(Brand.primary).frame(width: 44, height: 44)
+                                        .background(.white, in: RoundedRectangle(cornerRadius: 10))
+                                }
+                                .buttonStyle(.plain).accessibilityLabel("返回个人中心").disabled(busy || sendingPhoneCode)
+                                Text("账号管理").font(.system(size: NativeTypography.size(20), weight: .semibold))
+                                    .foregroundStyle(Brand.ink).accessibilityAddTraits(.isHeader)
+                            }
+                        } else {
+                            Button("‹ 返回个人中心") { authOpen = false }
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(Brand.primary)
+                                .disabled(busy || sendingPhoneCode)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("文旅账号").font(.system(size: 24, weight: .bold, design: .serif)).foregroundStyle(Brand.ink)
                                 Text(loginEnabled ? "登录后同步个人收藏、票券和行程信息" : "登录服务状态由平台运营配置")
                                     .font(.system(size: 14)).foregroundStyle(Brand.muted)
                             }
-                        }
-                        if store.session != nil {
-                            profileInfoRow("实名状态", detail: "登记或查看 ›") { identityConsentOpen = true }
                         }
                         if store.session == nil {
                             VStack(alignment: .leading, spacing: 10) {
@@ -316,11 +323,13 @@ struct ProfileView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(.white, in: RoundedRectangle(cornerRadius: 12))
                         }
-                        if let session = store.session {
+                        if store.session != nil {
                             NativeProfileSessionActionsView(
                                 store: store,
                                 displayName: displayName,
-                                phone: profileRuntime.tourismProfile?["MaskedPhoneNumber"] as? String ?? session.userName,
+                                phone: profileRuntime.tourismProfile?["MaskedPhoneNumber"] as? String ?? "暂未读取",
+                                hasPassword: (profileRuntime.tourismProfile?["HasPassword"]
+                                    ?? profileRuntime.tourismProfile?["hasPassword"]) as? Bool == true,
                                 profileVersion: ((profileRuntime.tourismProfile?["Version"]
                                     ?? profileRuntime.tourismProfile?["version"]) as? NSNumber)?.int64Value
                                     ?? Int64((profileRuntime.tourismProfile?["Version"]
@@ -552,13 +561,21 @@ struct ProfileView: View {
         }
     }
 
-    private func profileInfoRow(_ title: String, detail: String, enabled: Bool = true,
+    private func profileInfoRow(_ title: String, detail: String? = nil, enabled: Bool = true,
                                 action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
                 Text(title).foregroundStyle(Brand.ink)
                 Spacer()
-                Text(detail).font(.system(size: NativeTypography.size(12))).foregroundStyle(Brand.muted)
+                if let detail {
+                    Text(detail).font(.system(size: NativeTypography.size(12)))
+                        .foregroundStyle(Brand.muted).multilineTextAlignment(.trailing)
+                }
+                if enabled {
+                    Image(systemName: "chevron.forward")
+                        .font(.system(size: NativeTypography.size(10), weight: .semibold))
+                        .foregroundStyle(Brand.muted).accessibilityHidden(true)
+                }
             }
             .font(.system(size: NativeTypography.size(14)))
             .frame(minHeight: 44)

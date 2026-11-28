@@ -211,18 +211,28 @@ final class MobileAPI {
                        body: ["PhoneNumber": phone, "CaptchaKey": captchaKey, "Captcha": captcha]) as? String
     }
 
-    func sendPhoneChangeCode(phone: String, purpose: String, captchaKey: String, captcha: String,
-                             expectedPrincipal: String) async throws -> String? {
-        try await post("/api/JHCTITourismAuth/SendPhoneChangeCode",
-                       body: ["PhoneNumber": phone, "Purpose": purpose, "CaptchaKey": captchaKey, "Captcha": captcha],
+    func sendPhoneChangeCode(phone: String, purpose: String, captchaKey: String, captcha: String, version: Int64,
+                             expectedPrincipal: String, verificationToken: String? = nil) async throws -> String? {
+        var body: [String: Any] = ["PhoneNumber": phone, "Purpose": purpose, "CaptchaKey": captchaKey, "Captcha": captcha, "Version": version]
+        body["VerificationToken"] = verificationToken
+        return try await post("/api/JHCTITourismAuth/SendPhoneChangeCode", body: body,
                        authenticated: true, expectedPrincipal: expectedPrincipal) as? String
     }
 
-    func changePhoneNumber(currentPhone: String, currentCode: String, newPhone: String, newCode: String,
+    func verifyPhoneChangeAccount(password: String?, code: String?, version: Int64, expectedPrincipal: String) async throws -> String {
+        var body: [String: Any] = ["Version": version]
+        body["CurrentPassword"] = password
+        body["CurrentSmsCode"] = code
+        guard let token = try await post("/api/JHCTITourismAuth/VerifyPhoneChangeAccount", body: body,
+            authenticated: true, expectedPrincipal: expectedPrincipal) as? String,
+            token.count == 32 else { throw MobileAPIError.unavailable("账号验证响应无效") }
+        return token
+    }
+
+    func changePhoneNumber(verificationToken: String, newPhone: String, newCode: String,
                            version: Int64, expectedPrincipal: String) async throws -> [String: Any] {
         guard let profile = try await post("/api/JHCTITourismAuth/ChangeMyPhoneNumber",
-            body: ["CurrentPhoneNumber": currentPhone, "CurrentSmsCode": currentCode,
-                   "NewPhoneNumber": newPhone, "NewSmsCode": newCode, "Version": version],
+            body: ["VerificationToken": verificationToken, "NewPhoneNumber": newPhone, "NewSmsCode": newCode, "Version": version],
             authenticated: true, expectedPrincipal: expectedPrincipal) as? [String: Any] else {
             throw MobileAPIError.unavailable("手机号更换响应无效")
         }

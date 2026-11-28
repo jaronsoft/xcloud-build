@@ -10,6 +10,7 @@ struct AgreementContent: Identifiable {
 struct NativeProfileAboutView: View {
     @EnvironmentObject private var releases: NativeAppReleases
     let store: SessionStore
+    let currentVersion: String
     let onBack: () -> Void
 
     var body: some View {
@@ -34,7 +35,7 @@ struct NativeProfileAboutView: View {
                     HStack {
                         Text("当前版本").foregroundStyle(Brand.muted)
                         Spacer()
-                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
+                        Text(currentVersion)
                             .foregroundStyle(Brand.ink)
                     }
                     .font(.system(size: NativeTypography.size(14)))
@@ -77,6 +78,7 @@ struct NativeProfileSessionActionsView: View {
     @ObservedObject var store: SessionStore
     let displayName: String
     let phone: String
+    let hasPassword: Bool
     let profileVersion: Int64?
     let loggingOut: Bool
     let busy: Bool
@@ -87,27 +89,50 @@ struct NativeProfileSessionActionsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(displayName)
-                .font(.system(size: 16, weight: .semibold)).foregroundStyle(Brand.ink)
-            Text(phone)
-                .font(.system(size: 14)).foregroundStyle(Brand.muted)
-            Button("更换手机号") { phoneChangeOpen = true }
-                .font(.system(size: 13, weight: .medium))
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: "person.crop.circle")
+                        .font(.system(size: 23)).foregroundStyle(Brand.primary)
+                        .frame(width: 42, height: 42)
+                        .background(Brand.background, in: Circle()).accessibilityHidden(true)
+                    Text(displayName)
+                        .font(.system(size: NativeTypography.size(16), weight: .semibold)).foregroundStyle(Brand.ink)
+                }
+                Divider().overlay(Brand.border)
+                Button { phoneChangeOpen = true } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("绑定手机号").font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.ink)
+                            Text(phone).font(.system(size: NativeTypography.size(12))).foregroundStyle(Brand.muted)
+                        }
+                        Spacer(minLength: 0)
+                        Text("更换").font(.system(size: NativeTypography.size(12), weight: .medium)).foregroundStyle(Brand.primary)
+                        Image(systemName: "chevron.forward").font(.system(size: 12)).foregroundStyle(Brand.muted).accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 48).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("更换手机号")
+                .accessibilityValue(phone)
                 .disabled(loggingOut || busy || profileVersion == nil)
-            Button(role: .destructive, action: onCancelAccount) {
-                Text("注销文旅账号")
-                    .font(.system(size: NativeTypography.size(12), weight: .medium))
-                    .padding(.horizontal, 12).frame(minHeight: 34)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.red)
-            .disabled(loggingOut || busy)
+            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white, in: RoundedRectangle(cornerRadius: 12))
+            VStack(alignment: .leading, spacing: 0) {
+                Button(role: .destructive, action: onCancelAccount) {
+                    Text("注销文旅账号").font(.system(size: NativeTypography.size(14), weight: .medium))
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(.red).disabled(loggingOut || busy)
+                Text("注销后将退出所有设备，账号无法恢复。")
+                    .font(.system(size: NativeTypography.size(12))).foregroundStyle(Brand.muted)
+            }
+            .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 14)
+            .background(.white, in: RoundedRectangle(cornerRadius: 12))
         }
-        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.white, in: RoundedRectangle(cornerRadius: 12))
         .sheet(isPresented: $phoneChangeOpen) {
             if let profileVersion {
-                NativeProfilePhoneChangeView(store: store, profileVersion: profileVersion,
+                NativeProfilePhoneChangeView(store: store, profileVersion: profileVersion, maskedPhone: phone, hasPassword: hasPassword,
                     onUpdated: onProfileUpdated, onReload: onReloadProfile)
             }
         }
@@ -117,48 +142,82 @@ struct NativeProfileSessionActionsView: View {
 private struct NativeProfilePhoneChangeView: View {
     @ObservedObject var store: SessionStore
     let profileVersion: Int64
+    let maskedPhone: String
+    let hasPassword: Bool
     let onUpdated: ([String: Any]) -> Void
     let onReload: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var currentPhone = ""
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var currentPassword = ""
+    @State private var verificationToken: String?
     @State private var newPhone = ""
     @State private var currentCode = ""
     @State private var newCode = ""
     @State private var busy = false
+    @State private var sendingCode = false
     @State private var error: String?
     @State private var mustReload = false
+
+    private var currentProofEntered: Bool {
+        hasPassword ? !currentPassword.isEmpty : validCode(currentCode)
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("验证当前手机号") {
-                    TextField("当前手机号", text: $currentPhone).keyboardType(.numberPad).textContentType(.telephoneNumber)
-                        .disabled(busy || mustReload)
-                        .onChange(of: currentPhone) { _, _ in currentCode = "" }
-                    TextField("当前号码验证码", text: $currentCode).keyboardType(.numberPad)
-                        .disabled(busy || mustReload)
-                    NativeProfilePhoneCodeSender(store: store, phone: currentPhone, purpose: "current",
-                        disabled: busy || mustReload)
+                Section("手机号") {
+                    LabeledContent("原手机号", value: maskedPhone)
                 }
-                Section("验证新手机号") {
-                    TextField("新手机号", text: $newPhone).keyboardType(.numberPad).textContentType(.telephoneNumber)
-                        .disabled(busy || mustReload)
-                        .onChange(of: newPhone) { _, _ in newCode = "" }
-                    TextField("新号码验证码", text: $newCode).keyboardType(.numberPad)
-                        .disabled(busy || mustReload)
-                    NativeProfilePhoneCodeSender(store: store, phone: newPhone, purpose: "new",
-                        disabled: busy || mustReload)
+                if let verificationToken {
+                    Section("第 2 步 · 验证新手机号") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("新手机号").font(.subheadline.weight(.medium))
+                            TextField("请输入 11 位新手机号", text: $newPhone)
+                                .accessibilityLabel("新手机号")
+                                .keyboardType(.numberPad).textContentType(.telephoneNumber)
+                                .disabled(busy || sendingCode || mustReload)
+                                .onChange(of: newPhone) { _, value in
+                                    newPhone = String(value.filter { $0.isASCII && $0.isNumber }.prefix(11))
+                                    newCode = ""
+                                }
+                        }
+                        .padding(.vertical, 4)
+                        NativeProfilePhoneCodeSender(store: store, phone: newPhone, purpose: "new", version: profileVersion,
+                            verificationToken: verificationToken, canSend: validPhone(newPhone), disabled: busy || mustReload,
+                            sending: $sendingCode, onVerificationExpired: resetVerification)
+                            .id(verificationToken)
+                        TextField("新手机号短信验证码", text: $newCode).keyboardType(.numberPad).textContentType(.oneTimeCode)
+                            .disabled(busy || mustReload)
+                    }
+                } else {
+                    Section("第 1 步 · 验证当前账号") {
+                        if hasPassword {
+                            SecureField("请输入当前账号密码", text: $currentPassword).textContentType(.password)
+                                .privacySensitive().disabled(busy || mustReload)
+                        } else {
+                            NativeProfilePhoneCodeSender(store: store, phone: "", purpose: "current", version: profileVersion,
+                                verificationToken: nil, canSend: true, disabled: busy || mustReload,
+                                sending: $sendingCode, onVerificationExpired: resetVerification)
+                            TextField("原手机号短信验证码", text: $currentCode).keyboardType(.numberPad).textContentType(.oneTimeCode)
+                                .disabled(busy || mustReload)
+                        }
+                    }
                 }
                 if let error { Section { Text(error).foregroundStyle(.red) } }
-                Button(busy ? "正在更新…" : mustReload ? "重新读取账号资料" : "确认更换手机号") {
+                Button(busy ? "处理中…" : mustReload ? "重新读取账号资料" : verificationToken == nil ? "验证并继续" : "确认更换手机号") {
                     if mustReload { onReload(); dismiss(); return }
-                    Task { await submit() }
+                    Task {
+                        if verificationToken == nil { await verifyCurrent() }
+                        else { await submit() }
+                    }
                 }
-                .disabled(mustReload ? false : busy || !validPhone(currentPhone) || !validPhone(newPhone)
-                          || currentCode.count != 6 || newCode.count != 6)
+                .disabled(sendingCode || (!mustReload && (busy || (verificationToken == nil
+                    ? !currentProofEntered : !validPhone(newPhone) || !validCode(newCode)))))
             }
             .navigationTitle("更换手机号")
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() }.disabled(busy || sendingCode) } }
+            .interactiveDismissDisabled(busy || sendingCode)
+            .onChange(of: scenePhase) { _, phase in if phase == .background { currentPassword = "" } }
         }
     }
 
@@ -166,25 +225,57 @@ private struct NativeProfilePhoneChangeView: View {
         value.range(of: "^1[3-9][0-9]{9}$", options: .regularExpression) != nil
     }
 
+    private func validCode(_ value: String) -> Bool {
+        value.range(of: "^[0-9]{6}$", options: .regularExpression) != nil
+    }
+
+    private func verifyCurrent() async {
+        guard !busy, currentProofEntered, let token = store.session?.accessToken,
+              let principal = nativeTourismPrincipal(token) else { return }
+        busy = true; error = nil
+        defer { busy = false; currentPassword = "" }
+        do {
+            let verified = try await MobileAPI(store: store).verifyPhoneChangeAccount(
+                password: hasPassword ? currentPassword : nil, code: hasPassword ? nil : currentCode,
+                version: profileVersion, expectedPrincipal: principal)
+            guard (store.session?.accessToken).flatMap(nativeTourismPrincipal) == principal else { return }
+            currentCode = ""
+            verificationToken = verified
+        } catch {
+            self.error = error.localizedDescription
+            mustReload = error.localizedDescription.contains("请刷新后重试")
+        }
+    }
+
+    private func resetVerification() {
+        verificationToken = nil
+        newPhone = ""; newCode = ""
+        error = "账号验证已过期，请重新验证。"
+    }
+
     private func submit() async {
-        guard !busy, let token = store.session?.accessToken,
+        guard !busy, let verificationToken, let token = store.session?.accessToken,
               let principal = nativeTourismPrincipal(token) else { error = "登录账号不可用，请重新登录"; return }
         busy = true; error = nil
         defer { busy = false }
         do {
-            let profile = try await MobileAPI(store: store).changePhoneNumber(currentPhone: currentPhone,
-                currentCode: currentCode, newPhone: newPhone, newCode: newCode,
+            let profile = try await MobileAPI(store: store).changePhoneNumber(
+                verificationToken: verificationToken, newPhone: newPhone, newCode: newCode,
                 version: profileVersion, expectedPrincipal: principal)
             guard store.session?.accessToken == token else { error = "登录账号已变化，请重新读取资料"; mustReload = true; return }
             onUpdated(profile)
             dismiss()
         } catch {
-            if (error as? MobileAPIError)?.httpStatusCode == 409 {
-                self.error = "本次更换未执行，账号手机号未更改。\(error.localizedDescription) 请重新读取账号资料后再继续。"
+            if (error as? MobileAPIError)?.httpStatusCode == 428 {
+                resetVerification()
+            } else if (error as? MobileAPIError)?.httpStatusCode == 409 {
+                self.error = error.localizedDescription
+                mustReload = error.localizedDescription.contains("请刷新后重试")
             } else {
                 self.error = "手机号更换结果暂不可确认；请重新读取账号资料核对绑定状态，不要直接重复提交。\(error.localizedDescription)"
+                mustReload = true
             }
-            mustReload = true
+            currentPassword = ""
         }
     }
 }
@@ -193,11 +284,16 @@ private struct NativeProfilePhoneCodeSender: View {
     @ObservedObject var store: SessionStore
     let phone: String
     let purpose: String
+    let version: Int64
+    let verificationToken: String?
+    let canSend: Bool
     let disabled: Bool
+    @Binding var sending: Bool
+    let onVerificationExpired: () -> Void
     @State private var captchaKey = ""
     @State private var captcha = ""
     @State private var image: Data?
-    @State private var busy = false
+    @State private var loading = false
     @State private var message: String?
 
     var body: some View {
@@ -205,24 +301,30 @@ private struct NativeProfilePhoneCodeSender: View {
             HStack {
                 TextField("图形验证码", text: $captcha).textInputAutocapitalization(.never)
                 if let image, let uiImage = UIImage(data: image) {
-                    Image(uiImage: uiImage).resizable().scaledToFit().frame(width: 92, height: 38)
-                        .onTapGesture { if !disabled { Task { await loadCaptcha() } } }
+                    Button { Task { await loadCaptcha() } } label: {
+                        Image(uiImage: uiImage).resizable().scaledToFit().frame(width: 92, height: 38)
+                    }.buttonStyle(.plain).accessibilityLabel("刷新图形验证码").disabled(disabled || sending || loading)
                 } else {
-                    Button("加载/刷新图形码") { Task { await loadCaptcha() } }.disabled(disabled)
+                    Button(loading ? "加载中…" : "刷新图形码") { Task { await loadCaptcha() } }
+                        .buttonStyle(.borderless).disabled(disabled || sending || loading)
                 }
             }
-            Button(busy ? "处理中…" : purpose == "current" ? "发送当前号码验证码" : "发送新号码验证码") {
-                Task { await sendCode() }
-            }
-            .disabled(disabled || busy || captchaKey.isEmpty || captcha.isEmpty || phone.count != 11)
+            Button(purpose == "current" ? "发送到原手机号" : "发送到新手机号") { Task { await sendCode() } }
+            .disabled(sendBlocked || !canSend)
+            .buttonStyle(.borderless)
             if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
         }
         .task { await loadCaptcha() }
     }
 
+    private var sendBlocked: Bool {
+        disabled || sending || loading || captchaKey.isEmpty || captcha.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private func loadCaptcha() async {
-        busy = true; captchaKey = ""; image = nil; captcha = ""
-        defer { busy = false }
+        guard !loading else { return }
+        loading = true; captchaKey = ""; image = nil; captcha = ""
+        defer { loading = false }
         do {
             let value = try await MobileAPI(store: store).captcha()
             captchaKey = value.key; image = value.image
@@ -230,22 +332,25 @@ private struct NativeProfilePhoneCodeSender: View {
     }
 
     private func sendCode() async {
-        guard phone.range(of: "^1[3-9][0-9]{9}$", options: .regularExpression) != nil else {
-            message = "请输入有效的大陆手机号"; return
-        }
+        guard !sendBlocked, canSend else { return }
         guard let token = store.session?.accessToken, let principal = nativeTourismPrincipal(token) else {
             message = "登录账号已变化，请重新操作"; return
         }
-        busy = true; message = nil
-        defer { busy = false }
+        sending = true; message = nil
+        defer { sending = false }
         do {
-            let code = try await MobileAPI(store: store).sendPhoneChangeCode(phone: phone, purpose: purpose,
-                captchaKey: captchaKey, captcha: captcha, expectedPrincipal: principal)
-            guard store.session?.accessToken == token else { message = "登录账号已变化，请重新操作"; return }
+            let code = try await MobileAPI(store: store).sendPhoneChangeCode(phone: phone,
+                purpose: purpose, captchaKey: captchaKey, captcha: captcha.trimmingCharacters(in: .whitespacesAndNewlines),
+                version: version, expectedPrincipal: principal, verificationToken: verificationToken)
+            guard (store.session?.accessToken).flatMap(nativeTourismPrincipal) == principal else { message = "登录账号已变化，请重新操作"; return }
             if let code, !code.isEmpty { message = "验证码已发送（Development：\(code)）" }
-            else { message = "验证码已发送，请查收短信" }
+            else { message = purpose == "current" ? "短信验证码已发送到原手机号" : "短信验证码已发送到新手机号" }
             await loadCaptcha()
         } catch {
+            if (error as? MobileAPIError)?.httpStatusCode == 428 {
+                onVerificationExpired()
+                return
+            }
             if let status = (error as? MobileAPIError)?.httpStatusCode,
                (400..<500).contains(status), status != 408, status != 429 {
                 message = "验证码发送请求已被拒绝：\(error.localizedDescription)"
