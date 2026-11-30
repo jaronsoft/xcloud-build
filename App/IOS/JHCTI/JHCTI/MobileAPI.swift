@@ -140,6 +140,45 @@ final class MobileAPI {
                           requireExplicitResponse: requireExplicitResponse)
     }
 
+    func postCouponRedemptionWithReceipt(_ body: [String: Any], photo: Data,
+                                        expectedPrincipal: String, canRefresh: Bool = true) async throws -> Any {
+        guard photo.count <= 5 * 1024 * 1024, let old = store.session,
+              nativeTourismPrincipal(old.accessToken) == expectedPrincipal,
+              let url = URL(string: "/api/JHCTICouponClaim/ConfirmRedemptionWithReceipt", relativeTo: baseURL) else {
+            throw MobileAPIError.unavailable("小票图片无效、超过 5 MB 或登录账号已变化")
+        }
+        let boundary = "JHCTI-\(UUID().uuidString)"
+        let json = try JSONSerialization.data(withJSONObject: body)
+        var data = Data()
+        data.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"requestJson\"\r\n\r\n".utf8))
+        data.append(json); data.append(Data("\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"receipt.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8))
+        data.append(photo); data.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        var request = URLRequest(url: url); request.httpMethod = "POST"; request.timeoutInterval = 120
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Bearer \(old.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        let (responseData, response) = try await performNetworkRequest { try await transport.upload(for: request, from: data) }
+        try Task.checkCancellation()
+        guard store.session.map({ nativeTourismPrincipal($0.accessToken) }) == expectedPrincipal else {
+            throw MobileAPIError.unavailable("登录账号已变化，请重新操作")
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let envelope = (try? JSONSerialization.jsonObject(with: responseData)) as? [String: Any] ?? [:]
+        let apiStatus = envelope["status"] as? Int ?? envelope["Status"] as? Int
+        if status == 401 || apiStatus == 401 {
+            guard canRefresh else { throw MobileAPIError.unavailable("登录状态已失效，请重新登录后核销") }
+            _ = try await refreshSession(old)
+            return try await postCouponRedemptionWithReceipt(body, photo: photo, expectedPrincipal: expectedPrincipal, canRefresh: false)
+        }
+        guard (200..<300).contains(status), envelope["Success"] as? Bool != false,
+              envelope["success"] as? Bool != false,
+              let result = envelope["Response"] ?? envelope["response"] ?? envelope["Data"] ?? envelope["data"] else {
+            let message = (envelope["Msg"] ?? envelope["msg"] ?? envelope["Message"] ?? envelope["message"]) as? String
+            throw MobileAPIError.unavailable(message ?? "核销及小票上传失败，请刷新记录核对")
+        }
+        return result
+    }
+
     func delete(_ path: String, authenticated: Bool = false, expectedPrincipal: String? = nil,
                 requireExplicitResponse: Bool = false) async throws -> Any {
         try await request(path, method: "DELETE", body: nil, authenticated: authenticated, canRefresh: true,

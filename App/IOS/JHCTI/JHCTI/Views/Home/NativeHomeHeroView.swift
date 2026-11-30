@@ -18,13 +18,6 @@ private func bannerFontWeight(_ weight: Int) -> Font.Weight {
     }
 }
 
-private func bannerTitleFontDesign(_ value: String?) -> Font.Design {
-    switch value {
-    case "SystemSans", "Inherit": .default
-    default: .serif
-    }
-}
-
 @MainActor
 private func bannerLineSpacing(fontSize: CGFloat, multiplier: CGFloat, isSerif: Bool) -> CGFloat {
     let scaledSize = NativeTypography.configuredSize(fontSize)
@@ -96,13 +89,18 @@ struct NativeHomeHeroView: View {
         let searchOpacity = min(1, max(0.5, (searchBar["Opacity"] as? NSNumber)?.doubleValue ?? 0.95))
         let imagePositionX = min(1, max(0, (slide?["ImagePositionX"] as? NSNumber)?.doubleValue ?? 0.5))
         let imagePositionY = min(1, max(0, (slide?["ImagePositionY"] as? NSNumber)?.doubleValue ?? 0.5))
-        let slideAltText = (slide?["AltText"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let imageURL = MobileAPI(store: store).mediaURL(slide?["ImageUrl"] as? String)
+        let slideAltText = imageURL == nil ? "龙舞江都，运来未来。品味千年古韵 · 畅游魅力江都。"
+            : (slide?["AltText"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let overlayOpacity = min(0.6, max(0, (slide?["OverlayOpacity"] as? NSNumber)?.doubleValue ?? 0))
         let configuredDecorAltText = (overlay?["DecorAltText"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let decorAltText = configuredDecorAltText.isEmpty ? "首页装饰图片" : configuredDecorAltText
         let title = overlay?["Title"] as? String ?? "龙舞江都\n运来未来"
         let subtitle = overlay?["Subtitle"] as? String ?? "品味千年古韵 · 畅游魅力江都"
-        let titleVisible = overlay?["IsTextVisible"] as? Bool ?? true
+        let titleSize = CGFloat((overlay?["TitleFontSize"] as? NSNumber)?.doubleValue ?? 32)
+        let subtitleSize = CGFloat((overlay?["SubtitleFontSize"] as? NSNumber)?.doubleValue ?? 11)
+        let titleIsSerif = (overlay?["TitleFontFamily"] as? String) == "SystemSerif"
+        let titleVisible = imageURL != nil && (overlay?["IsTextVisible"] as? Bool ?? true)
         let decorVisible = overlay?["IsDecorVisible"] as? Bool ?? true
         let textLeft = CGFloat(min(0.65, max(0.02, (overlay?["TextLeft"] as? NSNumber)?.doubleValue ?? 0.08)))
         let textTop = CGFloat(min(0.5, max(0.18, (overlay?["TextTop"] as? NSNumber)?.doubleValue ?? 0.26)))
@@ -119,8 +117,8 @@ struct NativeHomeHeroView: View {
 
         return GeometryReader { geometry in
             ZStack(alignment: .topLeading) {
-                NativeBannerImage(url: MobileAPI(store: store).mediaURL(slide?["ImageUrl"] as? String),
-                                  fallback: "Hero", focusX: CGFloat(imagePositionX), focusY: CGFloat(imagePositionY))
+                NativeBannerImage(url: imageURL, fallback: titleVisible ? "Hero" : "HomeLandmarks",
+                                  focusX: CGFloat(imagePositionX), focusY: CGFloat(imagePositionY))
                     .frame(height: 300).clipShape(RoundedRectangle(cornerRadius: 10))
                     .overlay {
                         LinearGradient(colors: [Color.white.opacity(0.65), .clear, Brand.background.opacity(0.25)],
@@ -140,25 +138,25 @@ struct NativeHomeHeroView: View {
                 if titleVisible {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(title)
-                            .font(.system(size: NativeTypography.configuredSize(CGFloat((overlay?["TitleFontSize"] as? NSNumber)?.doubleValue ?? 35)),
-                                          weight: bannerFontWeight(overlay?["TitleFontWeight"] as? Int ?? 700),
-                                          design: bannerTitleFontDesign(overlay?["TitleFontFamily"] as? String)))
+                            .font(.system(size: NativeTypography.configuredSize(titleSize),
+                                          weight: bannerFontWeight(overlay?["TitleFontWeight"] as? Int ?? 600),
+                                          design: titleIsSerif ? .serif : .default))
                             .foregroundStyle(bannerColor(overlay?["TitleColor"] as? String, fallback: Color(red: 20.0 / 255.0, green: 95.0 / 255.0, blue: 99.0 / 255.0)))
                             .multilineTextAlignment(bannerTextAlignment(overlay?["TitleTextAlign"] as? String))
                             .lineSpacing(bannerLineSpacing(
-                                fontSize: CGFloat((overlay?["TitleFontSize"] as? NSNumber)?.doubleValue ?? 35),
-                                multiplier: CGFloat((overlay?["TitleLineHeight"] as? NSNumber)?.doubleValue ?? 1.15),
-                                isSerif: !["SystemSans", "Inherit"].contains(overlay?["TitleFontFamily"] as? String ?? "")
+                                fontSize: titleSize,
+                                multiplier: CGFloat((overlay?["TitleLineHeight"] as? NSNumber)?.doubleValue ?? 1.12),
+                                isSerif: titleIsSerif
                             ))
                             .tracking(NativeTypography.configuredSize(CGFloat((overlay?["TitleLetterSpacing"] as? NSNumber)?.doubleValue ?? 0)))
                         Text(subtitle)
-                            .font(.system(size: NativeTypography.configuredSize(CGFloat((overlay?["SubtitleFontSize"] as? NSNumber)?.doubleValue ?? 12)),
+                            .font(.system(size: NativeTypography.configuredSize(subtitleSize),
                                           weight: bannerFontWeight(overlay?["SubtitleFontWeight"] as? Int ?? 400),
                                           design: (overlay?["SubtitleFontFamily"] as? String) == "SystemSerif" ? .serif : .default))
                             .foregroundStyle(bannerColor(overlay?["SubtitleColor"] as? String, fallback: Brand.ink))
                             .multilineTextAlignment(bannerTextAlignment(overlay?["SubtitleTextAlign"] as? String))
                             .lineSpacing(bannerLineSpacing(
-                                fontSize: CGFloat((overlay?["SubtitleFontSize"] as? NSNumber)?.doubleValue ?? 12),
+                                fontSize: subtitleSize,
                                 multiplier: CGFloat((overlay?["SubtitleLineHeight"] as? NSNumber)?.doubleValue ?? 1.4),
                                 isSerif: (overlay?["SubtitleFontFamily"] as? String) == "SystemSerif"
                             ))

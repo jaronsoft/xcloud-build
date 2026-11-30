@@ -2,6 +2,8 @@ import AVFoundation
 import Foundation
 import SwiftUI
 import VisionKit
+import PhotosUI
+import UIKit
 
 struct NativeCouponVerificationView: View {
     @Environment(\.dismiss) private var dismiss
@@ -16,6 +18,9 @@ struct NativeCouponVerificationView: View {
     @State private var recordPage = 1
     @State private var recordTotal = 0
     @State private var orderReference = ""
+    @State private var receiptPhoto: Data?
+    @State private var receiptPickerItem: PhotosPickerItem?
+    @State private var receiptCameraOpen = false
     @State private var actualAmount = ""
     @State private var eligibleAmount = ""
     @State private var actualProductIds: Set<String> = []
@@ -110,8 +115,24 @@ struct NativeCouponVerificationView: View {
                                     Text("优惠 ¥\(money(preview["CouponAmount"]) ?? "—") · 最低消费 ¥\(money(preview["MinimumSpend"]) ?? "—")")
                                         .font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.primary)
                                     Text("有效期至 \(timeText(preview["ValidUntil"]))").font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.muted)
-                                    TextField("小票 / POS 交易单号", text: $orderReference).disabled(confirming).onChange(of: orderReference) { _, _ in resetRequestKey() }
-                                    TextField("本次交易金额", text: $actualAmount).keyboardType(.decimalPad).disabled(confirming).onChange(of: actualAmount) { _, _ in resetRequestKey() }
+                                    TextField("交易单号（可修改）", text: $orderReference).disabled(confirming).onChange(of: orderReference) { _, _ in resetRequestKey() }
+                                    HStack {
+                                        PhotosPicker(selection: $receiptPickerItem, matching: .images) {
+                                            Label("选择或更换小票照片", systemImage: "photo")
+                                        }.disabled(confirming)
+                                        Button { receiptCameraOpen = true } label: { Label("拍摄小票", systemImage: "camera") }.disabled(confirming)
+                                        if receiptPhoto != nil { Button("移除") { receiptPhoto = nil; receiptPickerItem = nil; resetRequestKey() }.disabled(confirming) }
+                                    }
+                                    Text(receiptPhoto == nil ? "小票照片选填，支持 JPG / PNG，最多 5 MB。" : "已添加小票照片，将随核销记录加密保存。")
+                                        .font(.system(size: NativeTypography.size(12))).foregroundStyle(Brand.muted)
+                                    Text("本次消费金额（必填）")
+                                        .font(.system(size: NativeTypography.size(16), weight: .semibold)).foregroundStyle(Brand.ink)
+                                    HStack(spacing: 8) {
+                                        Text("¥").font(.system(size: NativeTypography.size(23), weight: .bold)).foregroundStyle(Brand.primary)
+                                        TextField("输入小票或 POS 实际金额", text: $actualAmount).font(.system(size: NativeTypography.size(22), weight: .bold)).keyboardType(.decimalPad).disabled(confirming).onChange(of: actualAmount) { _, _ in resetRequestKey() }
+                                    }.padding(12).background(Brand.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                                    Text("按实际交易凭证填写，确认前不会使用消费券。")
+                                        .font(.system(size: NativeTypography.size(12))).foregroundStyle(Brand.muted)
                                     if productRestricted {
                                         Text("选择本次交易中的适用商品").font(.system(size: NativeTypography.size(14), weight: .medium))
                                         ForEach((preview["EligibleProducts"] as? [[String: Any]] ?? []).indices, id: \.self) { index in
@@ -196,6 +217,22 @@ struct NativeCouponVerificationView: View {
                     cameraAvailable = false; scannerOpen = false; scannerSessionToken = ""
                 })
                     .ignoresSafeArea()
+            }
+            .sheet(isPresented: $receiptCameraOpen) {
+                NativeCouponReceiptCameraPicker { image in
+                    receiptPhoto = image.jpegData(compressionQuality: 0.82)
+                    if (receiptPhoto?.count ?? 0) > 5 * 1024 * 1024 { receiptPhoto = nil; error = "照片超过 5 MB，请重新拍摄或选择。" }
+                    resetRequestKey()
+                }
+            }
+            .onChange(of: receiptPickerItem) { _, item in
+                guard let item else { return }
+                Task {
+                    guard let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data),
+                          let jpeg = image.jpegData(compressionQuality: 0.82) else { error = "读取小票照片失败，请重新选择。"; return }
+                    if jpeg.count > 5 * 1024 * 1024 { error = "照片超过 5 MB，请重新选择。"; return }
+                    receiptPhoto = jpeg; resetRequestKey()
+                }
             }
             .sheet(isPresented: $showFeatureStatus, onDismiss: { revision += 1 }) {
                 NativeFeaturePendingView(store: store, featureId: "F-OPS-012")
@@ -376,7 +413,7 @@ struct NativeCouponVerificationView: View {
                   }) == true else {
                 throw MobileAPIError.unavailable("验券回执信息不完整，请重新验券。")
             }
-            preview = result; orderReference = ""; actualAmount = ""; eligibleAmount = ""; actualProductIds = []
+            preview = result; orderReference = defaultOrderReference(); actualAmount = ""; eligibleAmount = ""; actualProductIds = []
             resetRequestKey()
         } catch {
             guard !Task.isCancelled else { return }
@@ -385,8 +422,18 @@ struct NativeCouponVerificationView: View {
         }
     }
 
+    private func defaultOrderReference() -> String {
+        let merchantName = (merchants.first { ($0["Id"] as? String) == selectedMerchantId }?["Name"] as? String
+            ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let timestamp = ISO8601DateFormatter().string(from: Date()).filter(\.isNumber)
+        let prefix = merchantName.isEmpty ? "" : "\(merchantName.prefix(80))-"
+        return "\(prefix)\(timestamp)".prefix(120).description
+    }
+
     @MainActor private func confirmRedemption() async {
         guard let preview, canRedeem, validConfirmation, let token = store.session?.accessToken else { return }
+        let expectedPrincipal = MobileAPI(store: store).nativeTourismPrincipal(token)
         let normalizedOrder = orderReference.trimmingCharacters(in: .whitespacesAndNewlines)
         let actual = Decimal(string: actualAmount.trimmingCharacters(in: .whitespacesAndNewlines))!
         let merchantId = selectedMerchantId
@@ -401,27 +448,31 @@ struct NativeCouponVerificationView: View {
         let fingerprint = "\(preview["PreviewToken"] ?? "")|\(merchantId)|\(storeId)|\(normalizedOrder)|\(actualAmount)|\(eligibleAmount)|\(actualProductIds.sorted().joined(separator: ","))"
         if requestFingerprint != fingerprint { requestFingerprint = fingerprint; requestId = UUID().uuidString }
         confirming = true; error = nil
-        defer { if store.session?.accessToken == token { confirming = false } }
+        defer { if (store.session?.accessToken).map({ MobileAPI(store: store).nativeTourismPrincipal($0) }) == expectedPrincipal { confirming = false } }
         do {
-            let result = try await MobileAPI(store: store).post("/api/JHCTICouponClaim/ConfirmRedemption",
-                body: payload.merging(["RequestId": requestId ?? UUID().uuidString]) { _, new in new }, authenticated: true) as? [String: Any]
-            guard store.session?.accessToken == token, let result,
+            let completePayload = payload.merging(["RequestId": requestId ?? UUID().uuidString]) { _, new in new }
+            let api = MobileAPI(store: store)
+            let response: Any = if let receiptPhoto { try await api.postCouponRedemptionWithReceipt(completePayload, photo: receiptPhoto, expectedPrincipal: expectedPrincipal) }
+                else { try await api.post("/api/JHCTICouponClaim/ConfirmRedemption", body: completePayload, authenticated: true, expectedPrincipal: expectedPrincipal) }
+            let result = response as? [String: Any]
+            guard (store.session?.accessToken).map({ api.nativeTourismPrincipal($0) }) == expectedPrincipal, let result,
                   validId(result["Id"]), validId(result["CouponClaimId"]),
                   result["CampaignType"] as? String == "Platform", result["Status"] as? String == "Redeemed",
                   result["MerchantId"] as? String == merchantId,
                   result["StoreId"] as? String == storeId,
                   result["OrderReference"] as? String == normalizedOrder,
+                  receiptPhoto == nil || result["HasReceiptPhoto"] as? Bool == true,
                   decimal(result["ActualAmount"]) == actual,
                   decimal(result["EligibleAmount"]) == eligibleForDiscount,
                   decimal(result["DiscountAmount"]).map({ $0 > 0 && $0 <= min(couponAmount, eligibleForDiscount) }) == true else {
                 throw MobileAPIError.unavailable("核销回执无法确认；请刷新记录核对后再操作。")
             }
-            self.preview = nil; code = ""; orderReference = ""; actualAmount = ""; eligibleAmount = ""; actualProductIds = []
+            self.preview = nil; code = ""; orderReference = ""; actualAmount = ""; eligibleAmount = ""; actualProductIds = []; receiptPhoto = nil; receiptPickerItem = nil
             resetRequestKey(); error = "核销成功，优惠 ¥\(money(result["DiscountAmount"]) ?? "—")。"
             if selectedStore?["CanRead"] as? Bool == true { startLoadingRecords(page: 1) }
         } catch {
             guard !Task.isCancelled else { return }
-            if store.session?.accessToken == token { self.error = error.localizedDescription }
+            if (store.session?.accessToken).map({ MobileAPI(store: store).nativeTourismPrincipal($0) }) == expectedPrincipal { self.error = error.localizedDescription }
         }
     }
 
@@ -516,7 +567,7 @@ struct NativeCouponVerificationView: View {
 
     private func clearPreview() {
         previewReadTask?.cancel(); previewReadTask = nil
-        previewRequestSequence += 1; previewing = false; preview = nil; orderReference = ""; actualAmount = ""; eligibleAmount = ""; actualProductIds = []; resetRequestKey()
+        previewRequestSequence += 1; previewing = false; preview = nil; orderReference = ""; actualAmount = ""; eligibleAmount = ""; actualProductIds = []; receiptPhoto = nil; receiptPickerItem = nil; resetRequestKey()
     }
     private func resetRequestKey() { requestId = nil; requestFingerprint = "" }
     private func validId(_ value: Any?) -> Bool { (value as? String).flatMap(Int64.init).map { $0 > 0 } == true }
@@ -531,4 +582,29 @@ struct NativeCouponVerificationView: View {
     }
     private func money(_ value: Any?) -> String? { decimal(value).map { NSDecimalNumber(decimal: $0).stringValue } }
     private func timeText(_ value: Any?) -> String { (value as? String ?? "—").replacingOccurrences(of: "T", with: " ").prefix(16).description }
+}
+
+private struct NativeCouponReceiptCameraPicker: UIViewControllerRepresentable {
+    let onImage: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator { Coordinator(onImage: onImage, dismiss: dismiss) }
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let onImage: (UIImage) -> Void
+        let dismiss: DismissAction
+        init(onImage: @escaping (UIImage) -> Void, dismiss: DismissAction) { self.onImage = onImage; self.dismiss = dismiss }
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let image = info[.originalImage] as? UIImage { onImage(image) }
+            dismiss()
+        }
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { dismiss() }
+    }
 }
