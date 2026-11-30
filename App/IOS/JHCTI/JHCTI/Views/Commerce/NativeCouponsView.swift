@@ -7,8 +7,8 @@ struct NativeCouponsView: View {
     @ScaledMetric(relativeTo: .footnote) private var statusFontSize: CGFloat = 14
     @ScaledMetric(relativeTo: .largeTitle) private var couponAmountFontSize: CGFloat = 32
     @ObservedObject var store: SessionStore
+    @Binding var tab: String
     let onLogin: () -> Void
-    @State private var tab = "claim"
     @State private var status = ""
     @State private var campaigns = [[String: Any]]()
     @State private var coupons = [[String: Any]]()

@@ -1,9 +1,11 @@
 import Foundation
 
 enum NativeHomeQuickEntryPresentation {
+    static let fallbackCouponIndex = 8
+
     private static let defaultTitles = [
         "景区门票", "文旅地图", "特色美食", "酒店民宿",
-        "促销活动", "非遗文化", "旅游攻略", "旅游线路"
+        "促销活动", "非遗文化", "旅游攻略", "旅游线路", "抢消费券"
     ]
 
     private static let internalPageTitles = [
@@ -65,7 +67,7 @@ enum NativeHomeQuickEntryPresentation {
     }
 
     static func iconIndex(for entry: [String: Any]?, fallback: Int) -> Int {
-        guard let entry else { return fallback }
+        guard let entry else { return fallback == fallbackCouponIndex ? internalPageIconIndexes["coupon-center"] ?? 4 : fallback }
         let key = normalizedField(entry, "InternalPageKey", "internalPageKey")
         let title = (entry["Title"] as? String ?? entry["title"] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)

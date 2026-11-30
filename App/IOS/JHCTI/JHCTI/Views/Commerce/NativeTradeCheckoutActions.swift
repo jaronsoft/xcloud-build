@@ -205,6 +205,11 @@ extension NativeTradeCheckoutView {
     @MainActor func requestQuote() async {
         guard !busy, !loading, pageVisible, scenePhase == .active, featureEnabled, recoveryAttempt == nil, order == nil,
               let token = store.session?.accessToken, !cartIDs.isEmpty, cartIDs.count <= 100 else { return }
+        if hasPromotion && (!selectedCouponID.isEmpty || pointsToUse != "0") {
+            selectedCouponID = ""
+            pointsToUse = "0"
+            invalidateQuote()
+        }
         if hasPromotion && !selectedCouponID.isEmpty {
             error = "所选商品正在参加限时促销，不能与优惠券或消费券叠加使用。"; return
         }

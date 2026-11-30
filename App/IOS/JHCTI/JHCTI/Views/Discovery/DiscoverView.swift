@@ -1,5 +1,7 @@
 import Foundation
 import SwiftUI
+import AVFoundation
+import VisionKit
 
 private let maximumSearchResults = 20_000
 private let searchContentChangedStatus = 409
@@ -10,6 +12,7 @@ private struct SearchHistoryLoadKey: Equatable {
 }
 
 struct DiscoverView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var store: SessionStore
     let initialKeyword: String
     let onMap: () -> Void
@@ -38,6 +41,11 @@ struct DiscoverView: View {
     @State private var moreRequiresRestart = false
     @State private var searchSequence = 0
     @State private var error: String?
+    @State private var showSceneScanner = false
+    @State private var scanBusy = false
+    @State private var scanError: String?
+    @State private var scanSequence = 0
+    @State private var scannedTarget: [String: Any]?
 
     private var currentHistoryPrincipal: String? { nativeTourismPrincipal(store.session?.accessToken) }
 
@@ -53,6 +61,23 @@ struct DiscoverView: View {
                             .font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.muted)
                     }
                     .padding(.vertical, 15)
+                    HStack {
+                        Text("也可以扫描景点、门票、活动、商品、住宿或线路码进入对应页面。")
+                            .font(.system(size: NativeTypography.size(12))).foregroundStyle(Brand.muted)
+                        Spacer(minLength: 8)
+                        Button {
+                            Task { await startSceneScan() }
+                        } label: {
+                            Label(scanBusy ? "正在扫码…" : "扫码", systemImage: "qrcode.viewfinder")
+                                .font(.system(size: NativeTypography.size(13), weight: .semibold))
+                        }
+                        .disabled(scanBusy)
+                    }
+                    if let scanError {
+                        Button("\(scanError)　重试扫码") { Task { await startSceneScan() } }
+                            .font(.system(size: NativeTypography.size(13))).foregroundStyle(.red)
+                            .disabled(scanBusy)
+                    }
                     HStack(spacing: 8) {
                         TextField("搜索江都文旅内容", text: $keyword)
                             .font(.system(size: NativeTypography.size(14))).submitLabel(.search)
@@ -160,10 +185,42 @@ struct DiscoverView: View {
                 .padding(.horizontal, 16).padding(.bottom, 20)
             }
             .background(Brand.background)
-            .alert("景区门票暂未开放", isPresented: $showClosedTicketNotice) {
+            .navigationDestination(isPresented: Binding(
+                get: { scannedTarget != nil },
+                set: { if !$0 { scannedTarget = nil } }
+            )) {
+                if let scannedTarget { searchDestination(scannedTarget) }
+            }
+            .sheet(isPresented: $showSceneScanner) {
+                NavigationStack {
+                    NativeActivityQrScanner(inputLabel: "场景码", onCode: { code in
+                        showSceneScanner = false
+                        let sequence = scanSequence
+                        Task { await resolveSceneCode(code, sequence: sequence) }
+                    }, onFailure: { message in
+                        scanSequence += 1
+                        showSceneScanner = false
+                        scanBusy = false
+                        scanError = message
+                    })
+                    .ignoresSafeArea()
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("关闭") {
+                                scanSequence += 1
+                                showSceneScanner = false
+                                scanBusy = false
+                            }
+                        }
+                    }
+                }
+                .presentationDragIndicator(.visible)
+                .interactiveDismissDisabled()
+            }
+            .alert(ticketAccessTitle, isPresented: $showClosedTicketNotice) {
                 Button("知道了", role: .cancel) { }
             } message: {
-                Text("你仍可浏览景点介绍。")
+                Text(ticketAccessNotice)
             }
             .task { await loadLanding() }
             .task(id: initialKeyword) {
@@ -173,7 +230,145 @@ struct DiscoverView: View {
                 await searchNow(for: initialKeyword)
             }
             .task(id: historyLoadKey) { await loadSearchHistory(principal: historyLoadKey.principal) }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active {
+                    scanSequence += 1
+                    scanBusy = false
+                    showSceneScanner = false
+                }
+            }
         }
+    }
+
+    @MainActor
+    private func startSceneScan() async {
+        guard !scanBusy, scenePhase == .active else { return }
+        scanBusy = true
+        scanError = nil
+        guard DataScannerViewController.isSupported else {
+            scanError = "当前设备不支持相机扫码，请使用微信扫码或其他已支持的客户端。"
+            scanBusy = false
+            return
+        }
+        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        let granted: Bool
+        if status == .authorized { granted = true }
+        else if status == .notDetermined { granted = await AVCaptureDevice.requestAccess(for: .video) }
+        else { granted = false }
+        guard scenePhase == .active else { scanBusy = false; return }
+        guard granted && DataScannerViewController.isAvailable else {
+            scanError = "相机权限未开启或设备暂不可用，请在系统设置中允许相机后重试。"
+            scanBusy = false
+            return
+        }
+        scanSequence += 1
+        showSceneScanner = true
+    }
+
+    @MainActor
+    private func resolveSceneCode(_ rawCode: String, sequence: Int) async {
+        guard sequence == scanSequence, scenePhase == .active else { return }
+        let token = store.session?.accessToken
+        let principal = nativeTourismPrincipal(token)
+        let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+#%"))
+        guard !code.isEmpty, let encoded = code.addingPercentEncoding(withAllowedCharacters: allowed) else {
+            scanError = "没有读取到有效二维码内容，请重试。"
+            scanBusy = false
+            return
+        }
+        do {
+            let response = try await MobileAPI(store: store).get("/api/JHCTIScan/Resolve?code=\(encoded)",
+                authenticated: token != nil, expectedPrincipal: principal) as? [String: Any]
+            guard sequence == scanSequence, scenePhase == .active,
+                  nativeTourismPrincipal(store.session?.accessToken) == principal else {
+                if sequence == scanSequence { scanBusy = false }
+                return
+            }
+            guard let response else { throw MobileAPIError.unavailable("扫码回执格式异常，请重试。") }
+            guard let target = nativeControlledSceneTarget(response) else {
+                let message = nativeControlledSceneMessage(response)
+                throw MobileAPIError.unavailable(message ?? "二维码无效或目标暂不可用，请重新扫码。")
+            }
+            scannedTarget = target
+        } catch {
+            if sequence == scanSequence, scenePhase == .active,
+               nativeTourismPrincipal(store.session?.accessToken) == principal {
+                let message = (error as? LocalizedError)?.errorDescription
+                    ?? String(error.localizedDescription.prefix(200))
+                scanError = String(message.prefix(200))
+            }
+        }
+        if sequence == scanSequence { scanBusy = false }
+    }
+
+    private func nativeControlledSceneTarget(_ response: [String: Any]) -> [String: Any]? {
+        func stringField(_ upper: String, _ lower: String) -> String? {
+            let keys = [upper, lower].filter { response[$0] != nil }
+            guard !keys.isEmpty,
+                  let value = response[keys[0]] as? String,
+                  keys.dropFirst().allSatisfy({ (response[$0] as? String) == value }) else { return nil }
+            return value
+        }
+        let availabilityKeys = ["IsAvailable", "isAvailable"].filter { response[$0] != nil }
+        guard !availabilityKeys.isEmpty,
+              availabilityKeys.allSatisfy({ (response[$0] as? Bool) == true }),
+              stringField("ResultCode", "resultCode") == "Ready",
+              let id = stringField("Id", "id"), isValidScanIdentifier(id),
+              let title = stringField("Title", "title"),
+              !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title.count <= 200,
+              let targetPath = stringField("TargetPath", "targetPath"), targetPath.count <= 500,
+              let scene = stringField("SceneType", "sceneType") else { return nil }
+
+        let type: String
+        let normalizedPath: String
+        switch scene {
+        case "Attraction": type = "ScenicSpot"; normalizedPath = "/attractions/\(id)"
+        case "Activity": type = "Activity"; normalizedPath = "/activities/\(id)"
+        case "Product": type = "Product"; normalizedPath = "/products/\(id)"
+        case "Hotel": type = "Hotel"; normalizedPath = "/hotels/\(id)"
+        case "TravelRoute": type = "TravelRoute"; normalizedPath = "/travel-routes/\(id)"
+        case "Ticket":
+            let pattern = #"^/attractions/([1-9][0-9]{0,18})/tickets\?ticketTypeId=([1-9][0-9]{0,18})$"#
+            guard let expression = try? NSRegularExpression(pattern: pattern),
+                  let match = expression.firstMatch(in: targetPath, range: NSRange(targetPath.startIndex..., in: targetPath)),
+                  let attractionRange = Range(match.range(at: 1), in: targetPath),
+                  let ticketRange = Range(match.range(at: 2), in: targetPath) else { return nil }
+            let attractionID = String(targetPath[attractionRange])
+            let ticketID = String(targetPath[ticketRange])
+            guard isValidScanIdentifier(attractionID), ticketID == id else { return nil }
+            type = "Ticket"
+            normalizedPath = "/attractions/\(attractionID)/tickets"
+        default: return nil
+        }
+        guard scene == "Ticket" || targetPath == normalizedPath else { return nil }
+        return ["Type": type, "Id": id, "Title": title, "TargetPath": normalizedPath]
+    }
+
+    private func nativeControlledSceneMessage(_ response: [String: Any]) -> String? {
+        let keys = ["Message", "message"].filter { response[$0] != nil }
+        guard let message = response[keys.first ?? ""] as? String,
+              keys.dropFirst().allSatisfy({ (response[$0] as? String) == message }),
+              !message.isEmpty, message.count <= 200 else { return nil }
+        return message
+    }
+
+    private func isValidScanIdentifier(_ value: String) -> Bool {
+        value.range(of: "^[1-9][0-9]{0,18}$", options: .regularExpression) != nil
+            && Int64(value).map { $0 > 0 && String($0) == value } == true
+    }
+
+    private var ticketAccessNotice: String {
+        switch accessStates["tickets"] {
+        case .closed: return "景区门票功能暂未开放，你仍可浏览景点介绍。"
+        case .pendingConfirmation: return "景区门票开放状态待确认，请稍后重试；你仍可浏览景点介绍。"
+        case .unavailable, nil: return "暂时无法确认景区门票开放状态，请检查网络后重试；你仍可浏览景点介绍。"
+        case .open: return "你仍可浏览景点介绍。"
+        }
+    }
+
+    private var ticketAccessTitle: String {
+        accessStates["tickets"] == .closed ? "景区门票暂未开放" : "景区门票暂不可用"
     }
 
     @ViewBuilder
@@ -220,9 +415,6 @@ struct DiscoverView: View {
     @ViewBuilder
     private func searchDestination(_ result: [String: Any]) -> some View {
         let type = (result["Type"] as? String ?? result["type"] as? String ?? "").lowercased()
-        if type == "ticket", accessStates["tickets"] != .open {
-            Text("景区门票功能暂未开放")
-        } else {
         let id = result["Id"] as? String ?? result["id"] as? String ?? ""
         let title = result["Title"] as? String ?? result["title"] as? String ?? "景点"
         let targetPath = result["TargetPath"] as? String ?? result["targetPath"] as? String ?? ""
@@ -266,7 +458,6 @@ struct DiscoverView: View {
             ArticleDetailView(store: store, id: id, siteID: articleSiteIDs[0])
         default:
             searchDestinationUnavailable()
-        }
         }
     }
 

@@ -34,6 +34,9 @@ struct ProfileView: View {
     @State private var commerceOrdersOpen = false
     @State private var ticketOrdersOpen = false
     @State private var couponsOpen = false
+    @State private var couponTab = "claim"
+    @State private var returnToCouponsAfterLogin = false
+    @State private var returnToIdentityAfterLogin = false
     @State private var diningPackageOrdersOpen = false
     @State private var supportTicketsOpen = false
     @State private var merchantOnboardingOpen = false
@@ -156,7 +159,7 @@ struct ProfileView: View {
         case "门票核销":
             if store.session == nil { serviceNotice = "请先登录已获授权的文旅工作人员账号，再使用门票核销。" }
             else { ticketVerificationOpen = true }
-        case "我的消费券": couponsOpen = true
+        case "我的消费券": openCouponCenter()
         default: serviceNotice = name + "原生页面正在完善"
         }
     }
@@ -219,13 +222,22 @@ struct ProfileView: View {
                             onSelect: openCommonService,
                             onShowAll: { allServicesOpen = true }
                         )
+                        profileInfoRow("实名状态", detail: store.session == nil ? "登录后查看 ›" : "查看或补充 ›") {
+                            if store.session == nil {
+                                returnToIdentityAfterLogin = true
+                                authOpen = true
+                            } else {
+                                identityConsentOpen = true
+                            }
+                        }
+                        .padding(.horizontal, 13)
+                        .background(.white, in: RoundedRectangle(cornerRadius: 11))
                         if store.session != nil && !profileRuntime.workAccess.isEmpty {
                             NativeProfileWorkAccessSection(workAccess: profileRuntime.workAccess, onSelect: openWorkAccess)
                         }
                         if store.session != nil {
                             NativeProfileSettingsGroup(title: "账号与安全", icon: "lock.shield") {
                                 profileInfoRow("账号管理") { authOpen = true }
-                                profileInfoRow("实名资料与授权") { identityConsentOpen = true }
                             }
                             .disabled(loggingOut)
                         }
@@ -491,7 +503,8 @@ struct ProfileView: View {
                 NativeDiningPackageOrdersView(store: store)
             }
             .sheet(isPresented: $couponsOpen) {
-                NativeCouponsView(store: store, onLogin: {
+                NativeCouponsView(store: store, tab: $couponTab, onLogin: {
+                    returnToCouponsAfterLogin = true
                     couponsOpen = false
                     authOpen = true
                 })
@@ -531,10 +544,26 @@ struct ProfileView: View {
             }
             .onChange(of: couponCenterRequested, initial: true) { _, requested in
                 if requested {
-                    couponsOpen = true
+                    openCouponCenter()
                     onCouponCenterRequestHandled()
                 }
             }
+            .onChange(of: authOpen) { _, open in
+                guard !open else { return }
+                if returnToCouponsAfterLogin {
+                    returnToCouponsAfterLogin = false
+                    if store.session != nil { couponsOpen = true }
+                }
+                if returnToIdentityAfterLogin {
+                    returnToIdentityAfterLogin = false
+                    if store.session != nil { identityConsentOpen = true }
+                }
+            }
+    }
+
+    private func openCouponCenter() {
+        couponTab = "claim"
+        couponsOpen = true
     }
 
     private func openCommonService(_ title: String) {
@@ -545,7 +574,7 @@ struct ProfileView: View {
             guard store.session != nil else { serviceNotice = "请先登录文旅账号，再查看门票订单和凭证。"; return }
             ticketOrdersOpen = true
         } else if title == "消费券" {
-            couponsOpen = true
+            openCouponCenter()
         } else {
             serviceNotice = "\(title)原生页面正在完善"
         }

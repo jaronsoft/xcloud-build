@@ -275,6 +275,12 @@ struct NativeTradeCheckoutView: View {
             quoteNow = Date()
             if phase != .active { invalidateQuote() }
         }
+        .onChange(of: hasPromotion) { _, promoted in
+            guard promoted else { return }
+            selectedCouponID = ""
+            pointsToUse = "0"
+            invalidateQuote()
+        }
         .confirmationDialog("删除这条收货地址？", isPresented: $confirmDeleteAddress, titleVisibility: .visible) {
             Button("删除地址", role: .destructive) { Task { await deleteAddress(id: pendingDeleteAddressID) } }
             Button("取消", role: .cancel) { pendingDeleteAddressID = "" }
