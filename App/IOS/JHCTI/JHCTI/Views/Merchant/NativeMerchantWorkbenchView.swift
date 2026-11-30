@@ -17,6 +17,8 @@ struct MerchantWorkbenchView: View {
     @State private var noticeExpanded = false
     @State private var noticeRequestSequence = 0
     @State private var merchantID = ""
+    @State private var pendingMerchantID = ""
+    @State private var confirmingMerchantSwitch = false
     @State private var loading = true
     @State private var contextLoading = false
     @State private var error: String?
@@ -28,6 +30,14 @@ struct MerchantWorkbenchView: View {
         "FinanceReadOnly": "财务只读", "ReportReadOnly": "报表只读"]
 
     private var activeRoles: [[String: Any]] { roles.filter { $0["StoreEnabled"] as? Bool != false } }
+    private var selectedMerchant: [String: Any]? { merchants.first { $0["Id"] as? String == merchantID } }
+    private var otherMerchants: [[String: Any]] { merchants.filter { $0["Id"] as? String != merchantID } }
+
+    private func requestMerchantSwitch(_ merchant: [String: Any]) {
+        guard let id = merchant["Id"] as? String, id != merchantID else { return }
+        pendingMerchantID = id
+        confirmingMerchantSwitch = true
+    }
     private func hasRole(_ names: Set<String>, merchantWide: Bool = false) -> Bool {
         activeRoles.contains {
             names.contains($0["RoleCode"] as? String ?? "") &&
@@ -60,78 +70,25 @@ struct MerchantWorkbenchView: View {
                         if merchants.isEmpty {
                             Text(loading ? "正在读取当前账号的商户授权…" : "当前账号没有可访问的商户工作范围。")
                                 .foregroundStyle(Brand.muted)
-                        } else {
-                            Picker("选择商户", selection: $merchantID) {
-                                ForEach(merchants.indices, id: \.self) { index in
-                                    Text(merchants[index]["Name"] as? String ?? "未命名商户")
-                                        .tag(merchants[index]["Id"] as? String ?? "")
+                        } else if let selectedMerchant {
+                            Text(selectedMerchant["Name"] as? String ?? "未命名商户")
+                                .font(.body.weight(.medium)).foregroundStyle(Brand.ink)
+                            if merchants.count == 2, let other = otherMerchants.first {
+                                Button("切换到\(other["Name"] as? String ?? "其他商户")") {
+                                    requestMerchantSwitch(other)
+                                }.buttonStyle(.bordered).tint(Brand.primary)
+                            } else if merchants.count >= 3 {
+                                Menu("切换商户") {
+                                    ForEach(otherMerchants.indices, id: \.self) { index in
+                                        let other = otherMerchants[index]
+                                        Button(other["Name"] as? String ?? "未命名商户") { requestMerchantSwitch(other) }
+                                    }
                                 }
                             }
-                            .pickerStyle(.menu)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                     .merchantCard()
                     if !merchantID.isEmpty {
-                        VStack(alignment: .leading, spacing: 9) {
-                            HStack { Text("商户通知").font(.headline); Spacer(); Text("未读 \(unreadNoticeCount)").foregroundStyle(Brand.muted)
-                                Button(noticeExpanded ? "收起" : "查看全部") { noticeExpanded.toggle(); if noticeExpanded { Task { await loadNotices(merchantID: merchantID, token: store.session?.accessToken ?? "", page: 1, unreadOnly: false) } } }
-                            }
-                            if noticeExpanded {
-                                HStack {
-                                    Button("全部通知") { Task { await loadNotices(merchantID: merchantID, token: store.session?.accessToken ?? "", page: 1, unreadOnly: false) } }
-                                        .tint(noticeUnreadOnly ? Brand.muted : Brand.primary)
-                                    Button("仅未读") { Task { await loadNotices(merchantID: merchantID, token: store.session?.accessToken ?? "", page: 1, unreadOnly: true) } }
-                                        .tint(noticeUnreadOnly ? Brand.primary : Brand.muted)
-                                }.buttonStyle(.bordered)
-                            }
-                            if unreadNoticeCount > 0 {
-                                Button("全部标记已读") { Task { await markAllNoticesRead() } }
-                                    .disabled(noticeAction).buttonStyle(.borderless)
-                            }
-                            if noticeLoading { ProgressView("正在加载商户通知…") }
-                            else if let noticeError { Text(noticeError).foregroundStyle(.red) }
-                            else if notices.isEmpty { Text("暂无站内通知").foregroundStyle(Brand.muted) }
-                            ForEach(notices.indices, id: \.self) { index in
-                                let notice = notices[index]
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(notice["Title"] as? String ?? "商户通知").font(.subheadline.weight(.semibold))
-                                    Text(notice["Content"] as? String ?? "").font(.caption).foregroundStyle(Brand.muted)
-                                    Text("\((notice["NoticeType"] as? String) == "Manual" ? "发送人：\(notice["SenderName"] as? String ?? "平台管理员")" : "系统通知") · \(notice["ReferenceNo"] as? String ?? "")")
-                                        .font(.caption2).foregroundStyle(Brand.muted)
-                                    HStack { Text(notice["CreateTime"] as? String ?? "").font(.caption2).foregroundStyle(Brand.muted); Spacer()
-                                        if hasRole(["MerchantAdmin", "Order"], merchantWide: true), notice["NoticeType"] as? String == "OrderPaid" {
-                                            NavigationLink("查看订单") {
-                                                NativeMerchantOrdersView(store: store, merchantID: merchantID, initialOrderNo: notice["ReferenceNo"] as? String ?? "")
-                                                    .task { if notice["IsRead"] as? Bool != true { await markNoticeRead(notice["Id"] as? String ?? "") } }
-                                            }
-                                                .font(.caption)
-                                        }
-                                        if hasRole(["MerchantAdmin", "Order"], merchantWide: true), ["AfterSaleOpened", "AfterSaleReturnInTransit", "AfterSaleReturnRequired", "AfterSaleApprovedForRefund", "AfterSaleRejected", "AfterSaleRefunded"].contains(notice["NoticeType"] as? String ?? "") {
-                                            NavigationLink("查看售后") {
-                                                MerchantAfterSalesView(store: store, merchantID: merchantID, initialAfterSaleID: notice["ReferenceId"] as? String ?? "")
-                                                    .task { if notice["IsRead"] as? Bool != true { await markNoticeRead(notice["Id"] as? String ?? "") } }
-                                            }
-                                                .font(.caption)
-                                        }
-                                        if notice["IsRead"] as? Bool != true {
-                                            Button("标记已读") { Task { await markNoticeRead(notice["Id"] as? String ?? "") } }
-                                                .disabled(noticeAction).font(.caption)
-                                        }
-                                    }
-                                }
-                                if index < notices.count - 1 { Divider() }
-                            }
-                            if noticeExpanded && noticeTotal > 10 {
-                                HStack {
-                                    Button("上一页") { Task { await loadNotices(merchantID: merchantID, token: store.session?.accessToken ?? "", page: max(1, noticePage - 1), unreadOnly: noticeUnreadOnly) } }
-                                        .disabled(noticeLoading || noticePage <= 1)
-                                    Text("第 \(noticePage) / \(max(1, (noticeTotal + 9) / 10)) 页 · 共 \(noticeTotal) 条").font(.caption).foregroundStyle(Brand.muted)
-                                    Button("下一页") { Task { await loadNotices(merchantID: merchantID, token: store.session?.accessToken ?? "", page: noticePage + 1, unreadOnly: noticeUnreadOnly) } }
-                                        .disabled(noticeLoading || noticePage >= (noticeTotal + 9) / 10)
-                                }
-                            }
-                        }.merchantCard()
                         VStack(alignment: .leading, spacing: 9) {
                             HStack { Text("已授权门店").font(.headline); Spacer(); Text("\(stores.count) 家").foregroundStyle(Brand.muted) }
                             if contextLoading { ProgressView("正在读取范围…") }
@@ -192,7 +149,7 @@ struct MerchantWorkbenchView: View {
                                         }.padding(.vertical, 8)
                                     }.buttonStyle(.plain)
                                 }
-                                if hasRole(["MerchantAdmin"]) {
+                                if selectedMerchant?["HasScenicReservations"] as? Bool == true && hasRole(["MerchantAdmin"]) {
                                     NavigationLink {
                                         MerchantTourismReservationsView(store: store, merchantID: merchantID,
                                             canView: true, canVerify: hasRole(["MerchantAdmin", "TicketVerifier"]), initialVerify: false)
@@ -205,6 +162,8 @@ struct MerchantWorkbenchView: View {
                                             Spacer(); Text("›").foregroundStyle(Brand.muted)
                                         }.padding(.vertical, 8)
                                     }.buttonStyle(.plain)
+                                }
+                                if hasRole(["MerchantAdmin"]) {
                                     NavigationLink {
                                         MerchantStaffView(store: store, merchantID: merchantID,
                                                           stores: stores, roles: activeRoles)
@@ -218,7 +177,7 @@ struct MerchantWorkbenchView: View {
                                         }.padding(.vertical, 8)
                                     }.buttonStyle(.plain)
                                 }
-                                if hasRole(["MerchantAdmin", "TicketVerifier"]) {
+                                if selectedMerchant?["HasScenicReservations"] as? Bool == true && hasRole(["MerchantAdmin", "TicketVerifier"]) {
                                     NavigationLink {
                                         MerchantTourismReservationsView(store: store, merchantID: merchantID,
                                             canView: hasRole(["MerchantAdmin"]), canVerify: true, initialVerify: true)
@@ -232,7 +191,7 @@ struct MerchantWorkbenchView: View {
                                         }.padding(.vertical, 8)
                                     }.buttonStyle(.plain)
                                 }
-                                if hasRole(["MerchantAdmin", "Product"]) {
+                                if selectedMerchant?["HasScenicWork"] as? Bool == true && hasRole(["MerchantAdmin", "Product"]) {
                                     NavigationLink {
                                         MerchantScenicWorkView(store: store, merchantID: merchantID)
                                     } label: {
@@ -245,7 +204,7 @@ struct MerchantWorkbenchView: View {
                                         }.padding(.vertical, 8)
                                     }.buttonStyle(.plain)
                                 }
-                                if hasRole(["MerchantAdmin", "Product"]) {
+                                if selectedMerchant?["HasProducts"] as? Bool == true && hasRole(["MerchantAdmin", "Product"]) {
                                     NavigationLink {
                                         MerchantProductsView(store: store, merchantID: merchantID)
                                     } label: {
@@ -259,7 +218,7 @@ struct MerchantWorkbenchView: View {
                                         }.padding(.vertical, 8)
                                     }.buttonStyle(.plain)
                                 }
-                                if hasRole(["MerchantAdmin", "Product"], merchantWide: true) {
+                                if selectedMerchant?["HasTickets"] as? Bool == true && hasRole(["MerchantAdmin", "Product"], merchantWide: true) {
                                     NavigationLink {
                                         MerchantTicketsView(store: store, merchantID: merchantID)
                                     } label: {
@@ -273,7 +232,7 @@ struct MerchantWorkbenchView: View {
                                         }.padding(.vertical, 8)
                                     }.buttonStyle(.plain)
                                 }
-                                if hasRole(["MerchantAdmin", "Product"], merchantWide: true) {
+                                if selectedMerchant?["HasHotels"] as? Bool == true && hasRole(["MerchantAdmin", "Product"], merchantWide: true) {
                                     NavigationLink {
                                         MerchantHotelsView(store: store, merchantID: merchantID)
                                     } label: {
@@ -331,6 +290,65 @@ struct MerchantWorkbenchView: View {
                                 }
                             }.merchantCard()
                         }
+                        VStack(alignment: .leading, spacing: 9) {
+                            HStack { Text("商户通知").font(.headline); Spacer(); Text("未读 \(unreadNoticeCount)").foregroundStyle(Brand.muted)
+                                Button(noticeExpanded ? "收起" : "查看全部") { noticeExpanded.toggle(); if noticeExpanded { Task { await loadNotices(merchantID: merchantID, token: store.session?.accessToken ?? "", page: 1, unreadOnly: false) } } }
+                            }
+                            if noticeExpanded {
+                                HStack {
+                                    Button("全部通知") { Task { await loadNotices(merchantID: merchantID, token: store.session?.accessToken ?? "", page: 1, unreadOnly: false) } }
+                                        .tint(noticeUnreadOnly ? Brand.muted : Brand.primary)
+                                    Button("仅未读") { Task { await loadNotices(merchantID: merchantID, token: store.session?.accessToken ?? "", page: 1, unreadOnly: true) } }
+                                        .tint(noticeUnreadOnly ? Brand.primary : Brand.muted)
+                                }.buttonStyle(.bordered)
+                            }
+                            if unreadNoticeCount > 0 {
+                                Button("全部标记已读") { Task { await markAllNoticesRead() } }
+                                    .disabled(noticeAction).buttonStyle(.borderless)
+                            }
+                            if noticeLoading { ProgressView("正在加载商户通知…") }
+                            else if let noticeError { Text(noticeError).foregroundStyle(.red) }
+                            else if notices.isEmpty { Text("暂无站内通知").foregroundStyle(Brand.muted) }
+                            ForEach(notices.indices, id: \.self) { index in
+                                let notice = notices[index]
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(notice["Title"] as? String ?? "商户通知").font(.subheadline.weight(.semibold))
+                                    Text(notice["Content"] as? String ?? "").font(.caption).foregroundStyle(Brand.muted)
+                                    Text("\((notice["NoticeType"] as? String) == "Manual" ? "发送人：\(notice["SenderName"] as? String ?? "平台管理员")" : "系统通知") · \(notice["ReferenceNo"] as? String ?? "")")
+                                        .font(.caption2).foregroundStyle(Brand.muted)
+                                    HStack { Text(notice["CreateTime"] as? String ?? "").font(.caption2).foregroundStyle(Brand.muted); Spacer()
+                                        if hasRole(["MerchantAdmin", "Order"], merchantWide: true), notice["NoticeType"] as? String == "OrderPaid" {
+                                            NavigationLink("查看订单") {
+                                                NativeMerchantOrdersView(store: store, merchantID: merchantID, initialOrderNo: notice["ReferenceNo"] as? String ?? "")
+                                                    .task { if notice["IsRead"] as? Bool != true { await markNoticeRead(notice["Id"] as? String ?? "") } }
+                                            }
+                                                .font(.caption)
+                                        }
+                                        if hasRole(["MerchantAdmin", "Order"], merchantWide: true), ["AfterSaleOpened", "AfterSaleReturnInTransit", "AfterSaleReturnRequired", "AfterSaleApprovedForRefund", "AfterSaleRejected", "AfterSaleRefunded"].contains(notice["NoticeType"] as? String ?? "") {
+                                            NavigationLink("查看售后") {
+                                                MerchantAfterSalesView(store: store, merchantID: merchantID, initialAfterSaleID: notice["ReferenceId"] as? String ?? "")
+                                                    .task { if notice["IsRead"] as? Bool != true { await markNoticeRead(notice["Id"] as? String ?? "") } }
+                                            }
+                                                .font(.caption)
+                                        }
+                                        if notice["IsRead"] as? Bool != true {
+                                            Button("标记已读") { Task { await markNoticeRead(notice["Id"] as? String ?? "") } }
+                                                .disabled(noticeAction).font(.caption)
+                                        }
+                                    }
+                                }
+                                if index < notices.count - 1 { Divider() }
+                            }
+                            if noticeExpanded && noticeTotal > 10 {
+                                HStack {
+                                    Button("上一页") { Task { await loadNotices(merchantID: merchantID, token: store.session?.accessToken ?? "", page: max(1, noticePage - 1), unreadOnly: noticeUnreadOnly) } }
+                                        .disabled(noticeLoading || noticePage <= 1)
+                                    Text("第 \(noticePage) / \(max(1, (noticeTotal + 9) / 10)) 页 · 共 \(noticeTotal) 条").font(.caption).foregroundStyle(Brand.muted)
+                                    Button("下一页") { Task { await loadNotices(merchantID: merchantID, token: store.session?.accessToken ?? "", page: noticePage + 1, unreadOnly: noticeUnreadOnly) } }
+                                        .disabled(noticeLoading || noticePage >= (noticeTotal + 9) / 10)
+                                }
+                            }
+                        }.merchantCard()
                     }
                     Text("页面只显示服务端返回的授权范围；业务操作仍由服务端校验。")
                         .font(.caption).foregroundStyle(Brand.muted).padding(.horizontal, 4)
@@ -339,6 +357,17 @@ struct MerchantWorkbenchView: View {
             }
             .background(Brand.background)
             .toolbar { Button("返回个人使用") { dismiss() } }
+            .alert("切换商户", isPresented: $confirmingMerchantSwitch,
+                   presenting: otherMerchants.first { $0["Id"] as? String == pendingMerchantID }) { target in
+                Button("取消", role: .cancel) {}
+                Button("确认切换") {
+                    guard let id = target["Id"] as? String, otherMerchants.contains(where: { $0["Id"] as? String == id }) else { return }
+                    stores = []; roles = []; notices = []; unreadNoticeCount = 0
+                    merchantID = id
+                }
+            } message: { target in
+                Text("是否切换到「\(target["Name"] as? String ?? "未命名商户")」？")
+            }
             .task(id: revision) { await loadMerchants() }
             .task(id: "\(merchantID)-\(revision)") { await loadContext() }
             .onChange(of: store.session?.accessToken) { _, _ in dismiss() }
