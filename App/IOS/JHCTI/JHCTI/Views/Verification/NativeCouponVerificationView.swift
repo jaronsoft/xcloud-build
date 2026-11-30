@@ -50,6 +50,7 @@ struct NativeCouponVerificationView: View {
     @State private var recordReadTask: Task<Void, Never>?
 
     private var selectedStore: [String: Any]? { stores.first { ($0["Id"] as? String) == selectedStoreId } }
+    private var selectedMerchant: [String: Any]? { merchants.first { ($0["Id"] as? String) == selectedMerchantId } }
     private var canRedeem: Bool { selectedStore?["CanRedeem"] as? Bool == true }
     private var productRestricted: Bool { preview?["ProductRestricted"] as? Bool == true }
 
@@ -380,6 +381,7 @@ struct NativeCouponVerificationView: View {
         recordRequestSequence += 1; previewRequestSequence += 1; previewing = false
         loading = false
         selectedStoreId = row["Id"] as? String ?? ""; preview = nil; code = ""; records = []; recordPage = 1; recordTotal = 0
+        orderReference = defaultOrderReference(merchantName: selectedMerchant?["Name"] as? String ?? "")
         resetRequestKey(); error = nil
         if row["CanRead"] as? Bool == true { startLoadingRecords(page: 1) }
     }
@@ -423,11 +425,14 @@ struct NativeCouponVerificationView: View {
     }
 
     private func defaultOrderReference() -> String {
-        let merchantName = (merchants.first { ($0["Id"] as? String) == selectedMerchantId }?["Name"] as? String
-            ?? "")
+        defaultOrderReference(merchantName: selectedMerchant?["Name"] as? String ?? "")
+    }
+
+    private func defaultOrderReference(merchantName: String) -> String {
+        let normalizedMerchantName = merchantName
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let timestamp = ISO8601DateFormatter().string(from: Date()).filter(\.isNumber)
-        let prefix = merchantName.isEmpty ? "" : "\(merchantName.prefix(80))-"
+        let prefix = normalizedMerchantName.isEmpty ? "" : "\(normalizedMerchantName.prefix(80))-"
         return "\(prefix)\(timestamp)".prefix(120).description
     }
 

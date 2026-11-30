@@ -201,14 +201,16 @@ struct ProfileView: View {
                             NativeProfileCategoryHeading(title: "文旅账号", icon: "person.crop.circle")
                             Text(loginPrompt)
                                 .font(.system(size: 14)).foregroundStyle(Brand.muted)
-                            Button("注册或登录") { authOpen = true }
-                                .disabled(!loginAvailable)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity).frame(minHeight: 48)
-                                .background(loginAvailable ? Brand.primary : Brand.muted, in: Capsule())
-                                .buttonStyle(.plain)
-                                .contentShape(Capsule())
+                            Button { authOpen = true } label: {
+                                Text("注册或登录")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity, minHeight: 48)
+                                    .background(loginAvailable ? Brand.primary : Brand.muted, in: Capsule())
+                                    .contentShape(Capsule())
+                            }
+                            .disabled(!loginAvailable)
+                            .buttonStyle(.plain)
                         }
                         .padding(13)
                         .frame(maxWidth: .infinity, alignment: .leading)
