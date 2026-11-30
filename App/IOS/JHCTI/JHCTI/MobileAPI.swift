@@ -116,6 +116,14 @@ final class MobileAPI {
                           requireExplicitResponse: requireExplicitResponse)
     }
 
+    func getImage(_ path: String, expectedPrincipal: String) async throws -> Data {
+        guard let data = try await request(path, method: "GET", body: nil, authenticated: true, canRefresh: true,
+                                           expectedPrincipal: expectedPrincipal, imageResponse: true) as? Data else {
+            throw MobileAPIError.unavailable("图片响应无效")
+        }
+        return data
+    }
+
     func getPublicCached(_ path: String, forceRefresh: Bool = false, allowStale: Bool = false) async throws -> Any {
         let key = baseURL.absoluteString + path
         if !forceRefresh, let cached = NativePublicCache.shared.publicData(for: key, allowStale: allowStale) { return cached }
@@ -339,7 +347,7 @@ final class MobileAPI {
 
     private func request(_ path: String, method: String, body: Any?, authenticated: Bool, canRefresh: Bool,
                          expectedPrincipal: String? = nil, timeoutInterval: TimeInterval = 12,
-                         requireExplicitResponse: Bool = false) async throws -> Any {
+                         requireExplicitResponse: Bool = false, imageResponse: Bool = false) async throws -> Any {
         guard path.hasPrefix("/api/"), let url = URL(string: path, relativeTo: baseURL) else {
             throw MobileAPIError.unavailable("请求路径无效")
         }
@@ -353,7 +361,8 @@ final class MobileAPI {
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = method
         urlRequest.timeoutInterval = timeoutInterval
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
+        urlRequest.setValue(imageResponse ? "image/jpeg, image/png" : "application/json", forHTTPHeaderField: "Accept")
+        if imageResponse { urlRequest.setValue("no-store", forHTTPHeaderField: "Cache-Control") }
         if authenticated, let token = requestSession?.accessToken {
             urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
@@ -406,7 +415,7 @@ final class MobileAPI {
                 try Task.checkCancellation()
                 return try await request(path, method: method, body: body, authenticated: true,
                                          canRefresh: false, expectedPrincipal: principal, timeoutInterval: timeoutInterval,
-                                         requireExplicitResponse: requireExplicitResponse)
+                                         requireExplicitResponse: requireExplicitResponse, imageResponse: imageResponse)
             }
             if store.session?.accessToken == requestSession?.accessToken { store.clear() }
             throw MobileAPIError.unavailable("登录已失效，请重新登录")
@@ -423,6 +432,14 @@ final class MobileAPI {
             throw MobileAPIError.rejected(statusCode: apiStatus ?? status,
                                            message: message ?? "请求失败，请稍后重试",
                                            retryAfterSeconds: retryAfter)
+        }
+        if imageResponse {
+            let mediaType = ((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? "")
+                .split(separator: ";", maxSplits: 1).first.map(String.init)?.lowercased() ?? ""
+            guard ["image/jpeg", "image/png"].contains(mediaType), !data.isEmpty, data.count <= 5 * 1024 * 1024 else {
+                throw MobileAPIError.unavailable("小票图片格式或大小无效")
+            }
+            return data
         }
         if requireExplicitResponse {
             // 查无记录须由成功响应中的 null 明确表示，空响应不能用于解除待核对状态。

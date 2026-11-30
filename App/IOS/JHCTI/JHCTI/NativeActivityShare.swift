@@ -17,7 +17,7 @@ struct NativeActivityShare: View {
     private var shareActivityName: String { normalizedActivityName ?? "江都文旅活动" }
 
     private var shareURL: URL? {
-        var components = URLComponents(string: "https://travel.jiangdu.net/subpackages/activities/activity/index")
+        var components = URLComponents(string: "https://go.jiangdu.net/subpackages/activities/activity/index")
         components?.queryItems = [URLQueryItem(name: "id", value: activityID)]
         return components?.url
     }

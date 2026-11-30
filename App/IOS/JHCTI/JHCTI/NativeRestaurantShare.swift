@@ -17,7 +17,7 @@ struct NativeRestaurantShare: View {
     private var shareStoreName: String { normalizedStoreName ?? "江都餐饮" }
 
     private var shareURL: URL? {
-        var components = URLComponents(string: "https://travel.jiangdu.net/subpackages/dining/restaurant/index")
+        var components = URLComponents(string: "https://go.jiangdu.net/subpackages/dining/restaurant/index")
         components?.queryItems = [URLQueryItem(name: "id", value: storeID)]
         return components?.url
     }

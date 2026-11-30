@@ -49,7 +49,7 @@ struct TravelRouteDetailView: View {
                         .font(.caption).foregroundStyle(Brand.primary)
                     Text(detail["Name"] as? String ?? "江都旅游线路")
                         .font(.title2.bold()).foregroundStyle(Brand.ink)
-                    ShareLink(item: "https://travel.jiangdu.net/subpackages/route/index?id=\(id)&sessionId=\(selectedSessionID)&guests=\(guestCount)") {
+                    ShareLink(item: "https://go.jiangdu.net/subpackages/route/index?id=\(id)&sessionId=\(selectedSessionID)&guests=\(guestCount)") {
                         Label("分享线路与当前班期", systemImage: "square.and.arrow.up")
                             .frame(maxWidth: .infinity).padding(.vertical, 11)
                             .foregroundStyle(Brand.primary)

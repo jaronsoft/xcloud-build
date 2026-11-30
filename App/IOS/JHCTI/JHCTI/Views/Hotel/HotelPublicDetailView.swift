@@ -88,7 +88,7 @@ struct HotelPublicDetailView: View {
                     let shareStayQuery = bookingEnabled
                         ? "&checkIn=\(checkInText)&checkOut=\(checkOutText)&guests=\(guestCount)" : ""
                     ShareLink(
-                        item: "https://travel.jiangdu.net/subpackages/hotel/index?id=\(id)\(shareStayQuery)",
+                        item: "https://go.jiangdu.net/subpackages/hotel/index?id=\(id)\(shareStayQuery)",
                         subject: Text(shareTitle),
                         message: Text("查看住宿：\(normalizedHotelName)")
                     ) {

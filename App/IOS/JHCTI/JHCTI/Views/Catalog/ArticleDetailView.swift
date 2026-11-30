@@ -199,7 +199,7 @@ struct ArticleDetailView: View {
                             }
                             if articleContentLoaded {
                                 ShareLink(
-                                    item: "https://travel.jiangdu.net/subpackages/tourism/article/index?id=\(id)\(articleSiteQuery)",
+                                    item: "https://go.jiangdu.net/subpackages/tourism/article/index?id=\(id)\(articleSiteQuery)",
                                     subject: Text(detail["Title"] as? String ?? "江都文旅资讯"),
                                     message: Text("发现江都文旅资讯，点击查看文章详情。")
                                 ) {

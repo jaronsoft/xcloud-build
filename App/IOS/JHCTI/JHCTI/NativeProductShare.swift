@@ -17,7 +17,7 @@ struct NativeProductShare: View {
     private var shareProductName: String { normalizedProductName ?? "江都好物" }
 
     private var shareURL: URL? {
-        var components = URLComponents(string: "https://travel.jiangdu.net/subpackages/commerce/product/index")
+        var components = URLComponents(string: "https://go.jiangdu.net/subpackages/commerce/product/index")
         components?.queryItems = [URLQueryItem(name: "id", value: productID)]
         return components?.url
     }

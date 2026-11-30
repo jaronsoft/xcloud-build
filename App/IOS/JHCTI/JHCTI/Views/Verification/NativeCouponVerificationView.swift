@@ -5,6 +5,11 @@ import VisionKit
 import PhotosUI
 import UIKit
 
+private struct NativeCouponReceiptImage: Identifiable {
+    let id: String
+    let data: Data
+}
+
 struct NativeCouponVerificationView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: SessionStore
@@ -48,6 +53,10 @@ struct NativeCouponVerificationView: View {
     @State private var merchantReadTask: Task<Void, Never>?
     @State private var merchantRequestSequence = 0
     @State private var recordReadTask: Task<Void, Never>?
+    @State private var receiptImage: NativeCouponReceiptImage?
+    @State private var receiptLoadingId: String?
+    @State private var receiptError: String?
+    @State private var receiptRequestSequence = 0
 
     private var selectedStore: [String: Any]? { stores.first { ($0["Id"] as? String) == selectedStoreId } }
     private var selectedMerchant: [String: Any]? { merchants.first { ($0["Id"] as? String) == selectedMerchantId } }
@@ -163,6 +172,7 @@ struct NativeCouponVerificationView: View {
                                 if records.isEmpty && loading { ProgressView() }
                                 if records.isEmpty && !loading { Text("暂无核销记录。") .font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.muted) }
                                 ForEach(records.indices, id: \.self) { index in recordCard(records[index]) }
+                                if let receiptError { Text(receiptError).font(.system(size: NativeTypography.size(13))).foregroundStyle(.red) }
                                 if records.count < recordTotal {
                                     Button("加载更多") { startLoadingRecords(page: recordPage + 1, append: true) }.disabled(loading)
                                 }
@@ -238,11 +248,29 @@ struct NativeCouponVerificationView: View {
             .sheet(isPresented: $showFeatureStatus, onDismiss: { revision += 1 }) {
                 NativeFeaturePendingView(store: store, featureId: "F-OPS-012")
             }
+            .sheet(item: $receiptImage) { item in
+                NavigationStack {
+                    ScrollView([.horizontal, .vertical]) {
+                        if let image = UIImage(data: item.data) {
+                            Image(uiImage: image).resizable().scaledToFit().padding(12)
+                        } else {
+                            VStack(spacing: 8) {
+                                Image(systemName: "photo").font(.system(size: 30))
+                                Text("小票图片无法显示")
+                            }.foregroundStyle(Brand.muted).padding(24)
+                        }
+                    }
+                    .navigationTitle("核销小票")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭") { receiptImage = nil } } }
+                }
+            }
             .task(id: "\(store.session?.accessToken ?? "")-\(revision)") { await loadData() }
             .onChange(of: store.session?.accessToken) { _, _ in
                 previewReadTask?.cancel(); previewReadTask = nil
                 merchantReadTask?.cancel(); merchantReadTask = nil
                 recordReadTask?.cancel(); recordReadTask = nil
+                receiptRequestSequence += 1; receiptImage = nil; receiptLoadingId = nil; receiptError = nil
                 merchantRequestSequence += 1
                 recordRequestSequence += 1; previewRequestSequence += 1
                 merchants = []; stores = []; records = []; preview = nil; selectedMerchantId = ""; selectedStoreId = ""
@@ -255,6 +283,7 @@ struct NativeCouponVerificationView: View {
                 previewReadTask?.cancel(); previewReadTask = nil
                 merchantReadTask?.cancel(); merchantReadTask = nil
                 recordReadTask?.cancel(); recordReadTask = nil
+                receiptRequestSequence += 1; receiptImage = nil; receiptLoadingId = nil
                 merchantRequestSequence += 1
                 recordRequestSequence += 1; previewRequestSequence += 1; previewing = false
                 code = ""; preview = nil; requestId = nil; scannerOpen = false; scannerSessionToken = ""
@@ -300,6 +329,13 @@ struct NativeCouponVerificationView: View {
             Text("交易 ¥\(money(row["ActualAmount"]) ?? "—") · 优惠 ¥\(money(row["DiscountAmount"]) ?? "—")")
                 .font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.ink)
             Text(timeText(row["RedeemedAt"])).font(.system(size: NativeTypography.size(12))).foregroundStyle(Brand.muted)
+            if row["HasReceiptPhoto"] as? Bool == true, selectedStore?["CanRead"] as? Bool == true {
+                Button(receiptLoadingId == (row["Id"] as? String) ? "正在读取小票…" : "查看小票") {
+                    Task { await viewReceipt(row) }
+                }
+                .font(.system(size: NativeTypography.size(13), weight: .medium))
+                .disabled(receiptLoadingId != nil)
+            }
             if row["Status"] as? String == "Reversed" {
                 Text("撤销：\(row["ReversalReason"] as? String ?? "—") · \(timeText(row["ReversedAt"]))")
                     .font(.system(size: NativeTypography.size(12))).foregroundStyle(Brand.muted)
@@ -308,6 +344,39 @@ struct NativeCouponVerificationView: View {
                     .font(.system(size: NativeTypography.size(14), weight: .medium)).foregroundStyle(.red)
             }
         }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(Brand.background, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @MainActor private func viewReceipt(_ row: [String: Any]) async {
+        guard selectedStore?["CanRead"] as? Bool == true,
+              row["HasReceiptPhoto"] as? Bool == true,
+              let id = row["Id"] as? String, id.allSatisfy(\.isNumber),
+              validId(selectedMerchantId), validId(selectedStoreId),
+              row["MerchantId"] as? String == selectedMerchantId,
+              row["StoreId"] as? String == selectedStoreId,
+              let token = store.session?.accessToken else { return }
+        let api = MobileAPI(store: store)
+        let principal = api.nativeTourismPrincipal(token)
+        let merchantId = selectedMerchantId
+        let storeId = selectedStoreId
+        receiptRequestSequence += 1
+        let sequence = receiptRequestSequence
+        receiptLoadingId = id; receiptError = nil
+        defer { if receiptRequestSequence == sequence { receiptLoadingId = nil } }
+        do {
+            let path = "/api/JHCTICouponClaim/GetRedemptionReceiptPhoto?id=\(id)&merchantId=\(merchantId)&storeId=\(storeId)"
+            let data = try await api.getImage(path, expectedPrincipal: principal)
+            guard receiptRequestSequence == sequence,
+                  store.session.map({ api.nativeTourismPrincipal($0.accessToken) }) == principal,
+                  selectedMerchantId == merchantId, selectedStoreId == storeId,
+                  selectedStore?["CanRead"] as? Bool == true,
+                  let image = UIImage(data: data), image.size.width > 0, image.size.height > 0 else { return }
+            receiptImage = NativeCouponReceiptImage(id: id, data: data)
+        } catch {
+            guard receiptRequestSequence == sequence,
+                  store.session.map({ api.nativeTourismPrincipal($0.accessToken) }) == principal,
+                  selectedMerchantId == merchantId, selectedStoreId == storeId else { return }
+            receiptError = error.localizedDescription
+        }
     }
 
     @MainActor private func loadData() async {
@@ -344,6 +413,7 @@ struct NativeCouponVerificationView: View {
 
     @MainActor private func startSelectingMerchant(_ merchant: [String: Any]) {
         merchantReadTask?.cancel()
+        receiptRequestSequence += 1; receiptImage = nil; receiptLoadingId = nil; receiptError = nil
         merchantRequestSequence += 1
         let sequence = merchantRequestSequence
         merchantReadTask = Task {
@@ -381,6 +451,7 @@ struct NativeCouponVerificationView: View {
         recordRequestSequence += 1; previewRequestSequence += 1; previewing = false
         loading = false
         selectedStoreId = row["Id"] as? String ?? ""; preview = nil; code = ""; records = []; recordPage = 1; recordTotal = 0
+        receiptRequestSequence += 1; receiptImage = nil; receiptLoadingId = nil; receiptError = nil
         orderReference = defaultOrderReference(merchantName: selectedMerchant?["Name"] as? String ?? "")
         resetRequestKey(); error = nil
         if row["CanRead"] as? Bool == true { startLoadingRecords(page: 1) }
@@ -510,7 +581,8 @@ struct NativeCouponVerificationView: View {
                   rows.allSatisfy({ validId($0["Id"]) && validId($0["CouponClaimId"])
                     && $0["MerchantId"] as? String == merchantId && $0["StoreId"] as? String == storeId
                     && $0["CampaignType"] as? String == "Platform" && ["Redeemed", "Reversed"].contains($0["Status"] as? String ?? "")
-                    && decimal($0["ActualAmount"]).map({ $0 > 0 }) == true && decimal($0["DiscountAmount"]) != nil }) else {
+                    && decimal($0["ActualAmount"]).map({ $0 > 0 }) == true && decimal($0["DiscountAmount"]) != nil
+                    && ($0["HasReceiptPhoto"] as? Bool) != nil }) else {
                 throw MobileAPIError.unavailable("核销记录回执异常，请刷新重试。")
             }
             records = append ? records + rows : rows; recordPage = page; recordTotal = total

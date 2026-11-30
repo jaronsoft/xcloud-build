@@ -158,7 +158,7 @@ struct ResourceDetailView: View {
                                 .overlay(Capsule().stroke(Brand.border, lineWidth: 1))
                         }
                         .disabled(favoriteBusy || detail == nil)
-                        ShareLink(item: "https://travel.jiangdu.net/subpackages/resource/index?id=\(item.id)") {
+                        ShareLink(item: "https://go.jiangdu.net/subpackages/resource/index?id=\(item.id)") {
                             Text("分享").frame(minWidth: 48, minHeight: 36)
                                 .overlay(Capsule().stroke(Brand.border, lineWidth: 1))
                         }
