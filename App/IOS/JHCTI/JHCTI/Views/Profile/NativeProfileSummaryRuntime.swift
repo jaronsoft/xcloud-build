@@ -63,9 +63,10 @@ final class NativeProfileSummaryRuntime: ObservableObject {
         if let merchants = try? await api.get("/api/JHCTIMerchant/GetWorkbenchMerchantOptions", authenticated: true,
             expectedPrincipal: expectedPrincipal) as? [[String: Any]],
            !merchants.isEmpty { verified.append("商户工作台") }
-        if await api.featureEnabled("F-OPS-012"),
-           let coupons = try? await api.get("/api/JHCTICouponClaim/GetRedemptionMerchantOptions?page=1&pageSize=50", authenticated: true) as? [String: Any],
-           (coupons["data"] as? [[String: Any]])?.isEmpty == false { verified.append("平台消费券核销") }
+        // 核销暂停期间，有授权的经办人仍要从这里进入并核对原提交。
+        if let coupons = try? await api.get("/api/JHCTICouponClaim/GetRedemptionMerchantOptions?page=1&pageSize=50",
+            authenticated: true, expectedPrincipal: expectedPrincipal) as? [String: Any],
+           ((coupons["data"] ?? coupons["Data"]) as? [[String: Any]])?.isEmpty == false { verified.append("平台消费券核销") }
         if let activities = try? await api.get("/api/JHCTIActivity/GetMyAssignedVerificationActivities", authenticated: true,
             expectedPrincipal: expectedPrincipal) as? [[String: Any]],
            !activities.isEmpty { verified.append("活动现场签到") }

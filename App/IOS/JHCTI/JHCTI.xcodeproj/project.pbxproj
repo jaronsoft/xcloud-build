@@ -45,6 +45,7 @@
         B67100000000000000000001 /* NativeHomeHeroView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B67100000000000000000002 /* NativeHomeHeroView.swift */; };
         B67000000000000000000001 /* NativeTicketVerificationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B67000000000000000000002 /* NativeTicketVerificationView.swift */; };
         B66F00000000000000000001 /* NativeCouponVerificationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B66F00000000000000000002 /* NativeCouponVerificationView.swift */; };
+        B66F00000000000000000003 /* NativeManualCouponRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B66F00000000000000000004 /* NativeManualCouponRecovery.swift */; };
         B66E00000000000000000001 /* NativeFeaturePendingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B66E00000000000000000002 /* NativeFeaturePendingView.swift */; };
         B66D00000000000000000001 /* ResourceDetailSupportingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B66D00000000000000000002 /* ResourceDetailSupportingViews.swift */; };
         B66C00000000000000000001 /* NativeHomeRecommendationRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = B66C00000000000000000002 /* NativeHomeRecommendationRules.swift */; };
@@ -210,6 +211,7 @@
         B67100000000000000000002 /* NativeHomeHeroView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeHomeHeroView.swift; sourceTree = "<group>"; };
         B67000000000000000000002 /* NativeTicketVerificationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTicketVerificationView.swift; sourceTree = "<group>"; };
         B66F00000000000000000002 /* NativeCouponVerificationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCouponVerificationView.swift; sourceTree = "<group>"; };
+        B66F00000000000000000004 /* NativeManualCouponRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeManualCouponRecovery.swift; sourceTree = "<group>"; };
         B66E00000000000000000002 /* NativeFeaturePendingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeFeaturePendingView.swift; sourceTree = "<group>"; };
         B66D00000000000000000002 /* ResourceDetailSupportingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResourceDetailSupportingViews.swift; sourceTree = "<group>"; };
         B66C00000000000000000002 /* NativeHomeRecommendationRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeHomeRecommendationRules.swift; sourceTree = "<group>"; };
@@ -428,6 +430,7 @@
 				B6CD00000000000000000002 /* NativeScenicReservationRecoveryRules.swift */,
 				B68900000000000000000002 /* NativeRecoveryRecords.swift */,
 				B64400000000000000000004 /* NativeRecordOperationRecovery.swift */,
+				B66F00000000000000000004 /* NativeManualCouponRecovery.swift */,
 			);
 			path = Domain/Recovery;
 			sourceTree = "<group>";
@@ -935,6 +938,7 @@
 				B65200000000000000000001 /* NativeVerificationViews.swift in Sources */,
 				B66E00000000000000000001 /* NativeFeaturePendingView.swift in Sources */,
 				B66F00000000000000000001 /* NativeCouponVerificationView.swift in Sources */,
+				B66F00000000000000000003 /* NativeManualCouponRecovery.swift in Sources */,
 				B67000000000000000000001 /* NativeTicketVerificationView.swift in Sources */,
 				B67100000000000000000001 /* NativeHomeHeroView.swift in Sources */,
 				B67500000000000000000001 /* NativeHomeSupportingViews.swift in Sources */,

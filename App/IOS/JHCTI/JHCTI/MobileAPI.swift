@@ -178,11 +178,18 @@ final class MobileAPI {
             _ = try await refreshSession(old)
             return try await postCouponRedemptionWithReceipt(body, photo: photo, expectedPrincipal: expectedPrincipal, canRefresh: false)
         }
-        guard (200..<300).contains(status), envelope["Success"] as? Bool != false,
-              envelope["success"] as? Bool != false,
-              let result = envelope["Response"] ?? envelope["response"] ?? envelope["Data"] ?? envelope["data"] else {
+        let successes = ["Success", "success"].compactMap { envelope[$0] }
+        if !(200..<300).contains(status) || successes.contains(where: { $0 as? Bool == false }) {
             let message = (envelope["Msg"] ?? envelope["msg"] ?? envelope["Message"] ?? envelope["message"]) as? String
-            throw MobileAPIError.unavailable(message ?? "核销及小票上传失败，请刷新记录核对")
+            throw MobileAPIError.rejected(statusCode: (200..<300).contains(status) ? apiStatus ?? status : status,
+                                           message: message ?? "核销及小票上传失败，请核对结果")
+        }
+        let fields = ["Response", "response"].compactMap { envelope[$0] }
+        guard !successes.isEmpty, successes.allSatisfy({
+            guard let value = $0 as? NSNumber else { return false }
+            return CFGetTypeID(value) == CFBooleanGetTypeID() && value.boolValue
+        }), apiStatus == 200, fields.count == 1, let result = fields.first else {
+            throw MobileAPIError.unavailable("核销回执未确认，请稍后核对结果。")
         }
         return result
     }

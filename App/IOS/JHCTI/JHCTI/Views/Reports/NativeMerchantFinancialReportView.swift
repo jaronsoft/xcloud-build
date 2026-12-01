@@ -120,7 +120,7 @@ struct MerchantFinancialReportView: View {
                         }.disabled(couponDetailLoading).font(.caption)
                     }
                 }
-                if canReadTicketReport && !ticketReport.isEmpty {
+                if !ticketReport.isEmpty {
                     Text("门票核销").font(.headline)
                     Text("授权范围内共核验 \(String(describing: ticketReport["TotalVerificationCount"] ?? ticketReport["totalVerificationCount"] ?? 0)) 张")
                         .font(.caption).foregroundStyle(Brand.muted)
@@ -189,7 +189,7 @@ struct MerchantFinancialReportView: View {
                     Text("订单收退款为观察口径，不代表平台结算或最终应收；消费券核销金额也不代表最终结算额。")
                         .font(.caption).foregroundStyle(Brand.muted)
                 }
-                if canReadTicketReport {
+                if !ticketReport.isEmpty {
                     Text("门票核验按实际核验时间统计，票数不等同于结算金额。")
                         .font(.caption).foregroundStyle(Brand.muted)
                 }
@@ -252,7 +252,9 @@ struct MerchantFinancialReportView: View {
                     guard let ticketData = nativeMerchantReportPage(tickets, page: 1, pageSize: 50) else {
                         throw MobileAPIError.unavailable("门票核验报表分页回执无效")
                     }
-                    ticketReport = ticketData
+                    let hasScope = ticketData["HasTicketScope"] as? Bool ?? ticketData["hasTicketScope"] as? Bool
+                    let count = ticketData["TotalVerificationCount"] as? Int ?? ticketData["totalVerificationCount"] as? Int ?? 0
+                    ticketReport = (hasScope ?? (count > 0)) ? ticketData : [:]
                 }
                 guard store.session?.accessToken == token, activeReportMerchantID == requestedMerchantID,
                       reportRequestSequence == requestSequence else { return }
@@ -310,7 +312,7 @@ struct MerchantFinancialReportView: View {
     }
 
     private func loadTicketDetails(reset: Bool) async {
-        guard !ticketDetailLoading, let token = store.session?.accessToken,
+        guard !ticketDetailLoading, !ticketReport.isEmpty, let token = store.session?.accessToken,
               let expectedPrincipal = nativeTourismPrincipal(token) else { return }
         let requestedMerchantID = merchantID
         ticketDetailsRequestSequence += 1

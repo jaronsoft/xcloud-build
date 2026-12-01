@@ -79,7 +79,14 @@ extension MobileAPI {
     }
 
     func uploadMyProductReviewImage(_ data: Data, expectedPrincipal: String? = nil) async throws -> String {
-        try await uploadMyProductReviewImage(data, expectedPrincipal: expectedPrincipal, canRefresh: true)
+        try await uploadPublicImage(data, path: "/api/JHCTIProductReview/UploadMyReviewImage",
+                                    purpose: "评价", expectedPrincipal: expectedPrincipal, canRefresh: true)
+    }
+
+    func uploadMerchantActivityImage(_ data: Data, merchantID: String, expectedPrincipal: String) async throws -> String {
+        guard Int64(merchantID).map({ $0 > 0 }) == true else { throw MobileAPIError.unavailable("商户范围无效") }
+        return try await uploadPublicImage(data, path: "/api/JHCTIActivity/UploadMyMerchantActivityImage?merchantId=\(merchantID)",
+                                           purpose: "活动", expectedPrincipal: expectedPrincipal, canRefresh: true)
     }
 
     func uploadMyAfterSaleEvidence(_ data: Data, expectedPrincipal: String? = nil) async throws -> String {
@@ -134,21 +141,21 @@ extension MobileAPI {
         return url
     }
 
-    private func uploadMyProductReviewImage(_ data: Data, expectedPrincipal: String?, canRefresh: Bool) async throws -> String {
+    private func uploadPublicImage(_ data: Data, path: String, purpose: String, expectedPrincipal: String?, canRefresh: Bool) async throws -> String {
         guard data.count >= 8, data.count <= 5 * 1024 * 1024, let old = store.session else {
-            throw MobileAPIError.unavailable("评价图片无效或超过 5 MB，请重新选择")
+            throw MobileAPIError.unavailable("\(purpose)图片无效或超过 5 MB，请重新选择")
         }
         let originalPrincipal = nativeTourismPrincipal(old.accessToken)
         guard expectedPrincipal == nil || expectedPrincipal == originalPrincipal else {
-            throw MobileAPIError.unavailable("评价图片无效或超过 5 MB，请重新选择")
+            throw MobileAPIError.unavailable("登录账号已变化，请重新操作")
         }
         let boundary = "JHCTI-\(UUID().uuidString)"
         var body = Data()
-        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"review.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8))
+        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"image.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8))
         body.append(data)
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
-        guard let url = URL(string: "/api/JHCTIProductReview/UploadMyReviewImage", relativeTo: baseURL) else {
-            throw MobileAPIError.unavailable("评价图片上传地址无效")
+        guard let url = URL(string: path, relativeTo: baseURL) else {
+            throw MobileAPIError.unavailable("\(purpose)图片上传地址无效")
         }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -169,16 +176,16 @@ extension MobileAPI {
             }
             _ = try await refreshSession(old)
             try Task.checkCancellation()
-            return try await uploadMyProductReviewImage(data, expectedPrincipal: originalPrincipal, canRefresh: false)
+            return try await uploadPublicImage(data, path: path, purpose: purpose, expectedPrincipal: originalPrincipal, canRefresh: false)
         }
         if !(200..<300).contains(status) || envelope["Success"] as? Bool == false || envelope["success"] as? Bool == false {
             let message = (envelope["Msg"] ?? envelope["msg"] ?? envelope["Message"] ?? envelope["message"]) as? String
-            throw MobileAPIError.unavailable(message ?? "评价图片上传失败，请重试")
+            throw MobileAPIError.unavailable(message ?? "\(purpose)图片上传失败，请重试")
         }
         guard let url = (envelope["Response"] ?? envelope["response"] ?? envelope["Data"] ?? envelope["data"]) as? String,
               url.lowercased().hasPrefix("https://"),
               store.session.map({ nativeTourismPrincipal($0.accessToken) }) == originalPrincipal else {
-            throw MobileAPIError.unavailable("评价图片上传结果无效或登录账号已变化")
+            throw MobileAPIError.unavailable("\(purpose)图片上传结果无效或登录账号已变化")
         }
         return url
     }

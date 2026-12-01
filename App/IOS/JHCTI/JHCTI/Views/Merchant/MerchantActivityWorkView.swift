@@ -1,5 +1,8 @@
 import Foundation
+import ImageIO
+import PhotosUI
 import SwiftUI
+import UIKit
 
 struct MerchantActivityWorkView: View {
     @ObservedObject var store: SessionStore
@@ -18,7 +21,11 @@ struct MerchantActivityWorkView: View {
     @State private var venue = ""
     @State private var organizer = ""
     @State private var contactPhone = ""
-    @State private var imageURLs = ""
+    @State private var imageURLs: [String] = []
+    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var imageUpload: Task<Void, Never>?
+    @State private var imageError: String?
+    @State private var draftID = UUID()
     @State private var signupStart = ""
     @State private var signupEnd = ""
     @State private var activityStart = ""
@@ -33,8 +40,6 @@ struct MerchantActivityWorkView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("仅商户管理员可维护本商户主办活动；发布时间、推荐配置和审核结果由平台管理。")
-                    .font(.caption).foregroundStyle(Brand.muted)
                 if let notice { Text(notice).font(.caption).foregroundStyle(Brand.primary) }
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
                 if let resource = editing {
@@ -57,6 +62,18 @@ struct MerchantActivityWorkView: View {
             .padding(16)
         }
         .background(Brand.background)
+        .safeAreaInset(edge: .bottom) {
+            if let editing, !isReadOnly {
+                HStack(spacing: 12) {
+                    Button("返回活动列表") { self.editing = nil; resetDraft(); error = nil }
+                        .buttonStyle(.bordered).disabled(saving)
+                    Button { Task { await saveDraft(resource: editing) } } label: {
+                        Text(saving ? "正在保存…" : "保存草稿").frame(maxWidth: .infinity, minHeight: 24)
+                    }.buttonStyle(.borderedProminent).tint(Brand.primary)
+                        .disabled(saving || imageUpload != nil || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.padding(12).frame(maxWidth: .infinity).background(.regularMaterial)
+            }
+        }
         .navigationTitle(editing == nil ? "经营活动" : (Self.text(editing?["Id"]) == "0" ? "新建经营活动" : "编辑活动"))
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(revision)-\(merchantID)-\(principal ?? "")") { if editing == nil { await load(page: 1) } }
@@ -65,6 +82,7 @@ struct MerchantActivityWorkView: View {
             error = nil; notice = nil; loading = false; saving = false; submittingID = ""
         }
         .onDisappear { requestSequence += 1; editing = nil; resetDraft() }
+        .onChange(of: selectedPhoto) { _, item in if let item { startImageUpload(item) } }
     }
 
     private func activityCard(_ row: [String: Any]) -> some View {
@@ -92,35 +110,75 @@ struct MerchantActivityWorkView: View {
     }
 
     @ViewBuilder private func activityEditor(_ resource: [String: Any]) -> some View {
-        Group {
+        activitySection("基本资料") {
             field("活动名称", text: $name, limit: 160)
-            field("活动介绍", text: $description, limit: 4000, multiline: true)
             field("举办地点", text: $venue, limit: 200)
             field("主办方", text: $organizer, limit: 160)
             field("联系电话", text: $contactPhone, limit: 24)
-            field("图片地址（每行一个）", text: $imageURLs, limit: 4000, multiline: true)
-            field("报名开始（北京时间）", text: $signupStart, limit: 16, placeholder: "YYYY-MM-DD HH:mm")
-            field("报名截止（北京时间）", text: $signupEnd, limit: 16, placeholder: "YYYY-MM-DD HH:mm")
+            field("活动介绍", text: $description, limit: 4000, multiline: true)
+        }.disabled(isReadOnly || saving)
+        activitySection("活动图片") {
+            if !imageURLs.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(Array(imageURLs.enumerated()), id: \.offset) { index, path in
+                            VStack(alignment: .leading, spacing: 5) {
+                                AsyncImage(url: MobileAPI(store: store).mediaURL(path)) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: {
+                                    Image(systemName: "photo").foregroundStyle(Brand.muted)
+                                }
+                                .frame(width: 94, height: 72).background(Brand.background).clipped()
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                Text(index == 0 ? "封面" : "图片 \(index + 1)").font(.caption)
+                                if !isReadOnly {
+                                    Button("移除") { imageURLs.remove(at: index) }
+                                        .font(.caption).accessibilityLabel("移除第 \(index + 1) 张活动图片")
+                                }
+                            }
+                        }
+                    }
+                }.scrollIndicators(.hidden)
+            }
+            if !isReadOnly {
+                let pickerTitle = imageUpload == nil ? "从相册添加图片" : "正在上传图片…"
+                PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                    Label(pickerTitle, systemImage: "photo.badge.plus")
+                }.buttonStyle(.bordered).disabled(imageUpload != nil || imageURLs.count >= 20)
+                Text("最多 20 张，第一张作为封面。").font(.footnote).foregroundStyle(Brand.ink)
+            }
+            if let imageError { Text(imageError).font(.footnote).foregroundStyle(.red) }
+        }.disabled(saving)
+        activitySection("时间与名额") {
+            Text("北京时间").font(.footnote).foregroundStyle(Brand.ink)
+            dateField("报名开始", value: $signupStart)
+            dateField("报名截止", value: $signupEnd)
             if Self.array(resource["Sessions"] ?? resource["sessions"]).isEmpty {
-                field("活动开始（北京时间）", text: $activityStart, limit: 16, placeholder: "YYYY-MM-DD HH:mm")
-                field("活动结束（北京时间）", text: $activityEnd, limit: 16, placeholder: "YYYY-MM-DD HH:mm")
+                Divider()
+                dateField("活动开始", value: $activityStart)
+                dateField("活动结束", value: $activityEnd)
                 field("报名名额", text: $capacity, limit: 7)
+                    .keyboardType(.numberPad)
             } else {
-                Text("此活动已配置场次；保存时会保留场次、报名字段和名额。如需调整场次，请在管理端处理。")
+                Text("已配置分场次报名，场次在管理端维护。")
                     .font(.caption).foregroundStyle(Brand.muted)
             }
-        }
-        .disabled(isReadOnly)
-        Text("保存会将活动置为草稿；地图、报名字段、已有场次和平台推荐配置会保留。")
-            .font(.caption).foregroundStyle(Brand.muted)
+        }.disabled(isReadOnly || saving)
         if isReadOnly {
             Text("活动正在审核中，当前只能查看。").font(.caption).foregroundStyle(Brand.muted)
-        } else {
-            Button(saving ? "正在保存…" : "保存草稿") { Task { await saveDraft(resource: resource) } }
-                .buttonStyle(.borderedProminent).tint(Brand.primary)
-                .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button("取消") { editing = nil; error = nil }.buttonStyle(.bordered)
         }
+    }
+
+    private func activitySection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.headline)
+            content()
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func dateField(_ label: String, value: Binding<String>) -> some View {
+        MerchantActivityDateField(label: label, value: value)
     }
 
     private func field(_ title: String, text: Binding<String>, limit: Int, multiline: Bool = false, placeholder: String = "") -> some View {
@@ -191,7 +249,7 @@ struct MerchantActivityWorkView: View {
             description = Self.text(resource["Description"] ?? resource["description"])
             venue = Self.text(resource["Venue"] ?? resource["venue"]); organizer = Self.text(resource["Organizer"] ?? resource["organizer"])
             contactPhone = Self.text(resource["ContactPhone"] ?? resource["contactPhone"])
-            imageURLs = Self.array(resource["ImageUrls"] ?? resource["imageUrls"]).compactMap { $0 as? String }.joined(separator: "\n")
+            imageURLs = Self.array(resource["ImageUrls"] ?? resource["imageUrls"]).compactMap { $0 as? String }
             signupStart = Self.businessInput(resource["SignupStartTime"] ?? resource["signupStartTime"])
             signupEnd = Self.businessInput(resource["SignupEndTime"] ?? resource["signupEndTime"])
             activityStart = Self.businessInput(resource["ActivityStartTime"] ?? resource["activityStartTime"])
@@ -207,13 +265,13 @@ struct MerchantActivityWorkView: View {
     }
 
     @MainActor private func saveDraft(resource: [String: Any]) async {
-        guard !saving, !isReadOnly, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard !saving, imageUpload == nil, !isReadOnly, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let token = store.session?.accessToken,
               let requestedPrincipal = nativeTourismPrincipal(token), principal == requestedPrincipal else {
             error = "账号已变化或活动名称为空，未保存。"; return
         }
         let hasSessions = !Self.array(resource["Sessions"] ?? resource["sessions"]).isEmpty
-        let imageList = imageURLs.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let imageList = imageURLs
         let phoneDigits = contactPhone.filter { $0 >= "0" && $0 <= "9" }.count
         guard imageList.count <= 20, imageList.allSatisfy(Self.isSafeImageURL) else {
             error = "活动图片最多 20 张，且仅支持 HTTPS 或站内相对地址。"; return
@@ -225,7 +283,7 @@ struct MerchantActivityWorkView: View {
         guard let signupStartValue = Self.businessPayload(signupStart),
               let signupEndValue = Self.businessPayload(signupEnd),
               hasSessions || (Self.businessPayload(activityStart) != nil && Self.businessPayload(activityEnd) != nil) else {
-            error = "请按 YYYY-MM-DD HH:mm 填写有效的北京时间。"; return
+            error = "请选择完整的报名和活动时间。"; return
         }
         let capacityValue = Int(capacity)
         guard hasSessions || (capacityValue.map { (1...1_000_000).contains($0) } == true) else {
@@ -249,7 +307,7 @@ struct MerchantActivityWorkView: View {
             guard nativeTourismPrincipal(store.session?.accessToken) == requestedPrincipal else {
                 editing = nil; error = "账号已变化，保存结果请返回工作台确认。"; return
             }
-            editing = nil; notice = "经营活动已保存为草稿"; revision += 1
+            editing = nil; resetDraft(); notice = "经营活动已保存为草稿"; revision += 1
         } catch is CancellationError {
             if nativeTourismPrincipal(store.session?.accessToken) == requestedPrincipal {
                 self.error = "活动保存结果未确认；请重新读取活动资料核对后再操作。"
@@ -285,8 +343,39 @@ struct MerchantActivityWorkView: View {
         if nativeTourismPrincipal(store.session?.accessToken) == requestedPrincipal { submittingID = "" }
     }
 
+    @MainActor private func startImageUpload(_ item: PhotosPickerItem) {
+        guard imageUpload == nil, imageURLs.count < 20, editing != nil, !saving, !isReadOnly, let principal else { return }
+        let expectedDraft = draftID
+        imageError = nil
+        imageUpload = Task {
+            defer { if draftID == expectedDraft { imageUpload = nil; selectedPhoto = nil } }
+            do {
+                guard let original = try await item.loadTransferable(type: Data.self),
+                      let source = CGImageSourceCreateWithData(original as CFData, nil),
+                      let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceThumbnailMaxPixelSize: 1920
+                      ] as CFDictionary),
+                      let photo = UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.82),
+                      photo.count <= 5 * 1024 * 1024 else {
+                    throw MobileAPIError.unavailable("无法读取图片或图片过大，请重新选择。")
+                }
+                try Task.checkCancellation()
+                guard draftID == expectedDraft, self.principal == principal else { return }
+                let url = try await MobileAPI(store: store).uploadMerchantActivityImage(photo,
+                    merchantID: merchantID, expectedPrincipal: principal)
+                guard !Task.isCancelled, draftID == expectedDraft, self.principal == principal else { return }
+                if !imageURLs.contains(url), imageURLs.count < 20 { imageURLs.append(url) }
+            } catch {
+                if !Task.isCancelled, draftID == expectedDraft { imageError = error.localizedDescription }
+            }
+        }
+    }
+
     private func resetDraft() {
-        name = ""; description = ""; venue = ""; organizer = ""; contactPhone = ""; imageURLs = ""
+        draftID = UUID(); imageUpload?.cancel(); imageUpload = nil; selectedPhoto = nil; imageError = nil
+        name = ""; description = ""; venue = ""; organizer = ""; contactPhone = ""; imageURLs = []
         signupStart = ""; signupEnd = ""; activityStart = ""; activityEnd = ""; capacity = "100"
     }
 
@@ -329,5 +418,42 @@ struct MerchantActivityWorkView: View {
         formatter.isLenient = false
         guard let date = formatter.date(from: normalized), formatter.string(from: date) == normalized else { return nil }
         return "\(normalized):00"
+    }
+}
+
+private struct MerchantActivityDateField: View {
+    let label: String
+    @Binding var value: String
+    @State private var presented = false
+    @State private var date = Date()
+    private let zone = TimeZone(identifier: "Asia/Shanghai") ?? .gmt
+
+    var body: some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Button(value.isEmpty ? "选择时间" : value) {
+                date = nativeBusinessDateTime(value) ?? Date()
+                presented = true
+            }.accessibilityLabel(label).accessibilityValue(value.isEmpty ? "尚未选择" : value)
+        }
+        .sheet(isPresented: $presented) {
+            NavigationStack {
+                DatePicker("北京时间", selection: $date, displayedComponents: [.date, .hourAndMinute])
+                    .datePickerStyle(.wheel).labelsHidden().environment(\.timeZone, zone)
+                    .navigationTitle(label).navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("取消") { presented = false } }
+                        ToolbarItem(placement: .confirmationAction) { Button("确定") {
+                            let formatter = DateFormatter()
+                            formatter.locale = Locale(identifier: "en_US_POSIX")
+                            formatter.timeZone = zone
+                            formatter.dateFormat = "yyyy-MM-dd HH:mm"
+                            value = formatter.string(from: date)
+                            presented = false
+                        } }
+                    }
+            }.presentationDetents([.medium, .large])
+        }
     }
 }
