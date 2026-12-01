@@ -459,6 +459,8 @@ struct NativeCouponsView: View {
         let amount = couponMoney(field(item, "CouponAmount"))
         let minimum = couponMoney(field(item, "MinimumSpend"))
         let remaining = integer(field(item, "RemainingQuantity"))
+        let validityDays = integer(field(item, "ValidityDays"))
+        let validity = validityDays > 0 ? "领取后 \(validityDays) 天内有效，最晚至活动结束" : "有效至活动结束"
         let canClaim = store.session != nil
         let remainingTime = display(field(item, "EndsAt"))
             .flatMap(nativeBusinessDateTime)?.timeIntervalSince(now)
@@ -469,7 +471,7 @@ struct NativeCouponsView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(display(field(item, "Name")) ?? "平台消费券")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(Brand.ink)
-                Text("领取后 \(integer(field(item, "ValidityDays"))) 天有效 · 每人限领 \(integer(field(item, "PerUserLimit"))) 张")
+                Text("\(validity) · 每人限领 \(integer(field(item, "PerUserLimit"))) 张")
                     .font(.caption).foregroundStyle(Brand.muted)
                 Text("\(countdown) · 剩余 \(remaining) 张")
                     .font(.caption.monospacedDigit()).foregroundStyle(Brand.muted)

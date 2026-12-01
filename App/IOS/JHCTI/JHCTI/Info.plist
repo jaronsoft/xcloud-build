@@ -42,7 +42,7 @@
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>用于显示附近景点及估算您与目的地的直线距离，位置不会由客户端保存。</string>
     <key>NSCameraUsageDescription</key>
-    <string>用于扫描景点预约、门票、餐饮团购、电子券和活动签到二维码；仅读取二维码内容，不保存相机画面。</string>
+    <string>用于扫描业务二维码及拍摄消费券核销小票；核销小票仅在确认核销时上传，不保存其他相机画面。</string>
     <key>UILaunchStoryboardName</key>
     <string>LaunchScreen</string>
     <key>LSRequiresIPhoneOS</key>
