@@ -249,12 +249,11 @@ struct MerchantFinancialReportView: View {
                         expectedPrincipal: expectedPrincipal) as? [String: Any] ?? [:]
                     guard store.session?.accessToken == token, activeReportMerchantID == requestedMerchantID,
                           reportRequestSequence == requestSequence else { return }
-                    guard let ticketData = nativeMerchantReportPage(tickets, page: 1, pageSize: 50) else {
-                        throw MobileAPIError.unavailable("门票核验报表分页回执无效")
+                    guard let ticketData = nativeMerchantReportPage(tickets, page: 1, pageSize: 50, merchantID: requestedMerchantID),
+                          let hasScope = nativeTicketReportHasScope(ticketData) else {
+                        throw MobileAPIError.unavailable("门票核验报表回执异常，请重试")
                     }
-                    let hasScope = ticketData["HasTicketScope"] as? Bool ?? ticketData["hasTicketScope"] as? Bool
-                    let count = ticketData["TotalVerificationCount"] as? Int ?? ticketData["totalVerificationCount"] as? Int ?? 0
-                    ticketReport = (hasScope ?? (count > 0)) ? ticketData : [:]
+                    ticketReport = hasScope ? ticketData : [:]
                 }
                 guard store.session?.accessToken == token, activeReportMerchantID == requestedMerchantID,
                       reportRequestSequence == requestSequence else { return }
@@ -329,14 +328,11 @@ struct MerchantFinancialReportView: View {
                 expectedPrincipal: expectedPrincipal) as? [String: Any] ?? [:]
             guard store.session?.accessToken == token, activeReportMerchantID == requestedMerchantID,
                   ticketDetailsRequestSequence == requestSequence else { return }
-            let data = response["Data"] as? [String: Any] ?? response["data"] as? [String: Any] ?? response
-            guard let rows = data["Items"] as? [[String: Any]] ?? data["items"] as? [[String: Any]],
-                  (data["Page"] as? Int ?? data["page"] as? Int) == page,
-                  (data["PageSize"] as? Int ?? data["pageSize"] as? Int) == 20,
+            guard let data = nativeMerchantReportPage(response, page: page, pageSize: 20, merchantID: requestedMerchantID),
+                  let rows = data["Items"] as? [[String: Any]] ?? data["items"] as? [[String: Any]],
                   let total = data["Total"] as? Int ?? data["total"] as? Int,
-                  let expectedRows = nativeReportExpectedRows(page: page, total: total, pageSize: 20),
-                  rows.count == expectedRows else {
-                throw MobileAPIError.unavailable("门票明细分页回执无效")
+                  reset || total == ticketDetailTotal else {
+                throw MobileAPIError.unavailable("门票核验明细回执异常，请重试")
             }
             ticketDetails = reset ? rows : ticketDetails + rows
             ticketDetailTotal = total

@@ -15,10 +15,70 @@ struct TourismSession: Sendable {
     let userName: String
 }
 
+enum MerchantActivityWriteState: Equatable {
+    case ready, sending, pending(UUID), unavailable
+}
+
 @MainActor
 final class SessionStore: ObservableObject {
     @Published private(set) var session: TourismSession?
     private let account = "jhcti-tourism-session"
+    private static var activityWritesInFlight: [String: UUID] = [:]
+
+    private func merchantActivityWriteKey(principal: String, merchantID: String) -> String? {
+        let parts = principal.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, let userID = Int64(parts[0]), userID > 0, String(userID) == parts[0],
+              let merchant = Int64(merchantID), merchant > 0, String(merchant) == merchantID else { return nil }
+        return "jhcti.native.merchant-activity-write.v1.\(userID).\(merchant)"
+    }
+
+    private func merchantActivityWriteQuery(_ key: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: Bundle.main.bundleIdentifier ?? "com.jaronsoft.jhcti",
+         kSecAttrAccount as String: key]
+    }
+
+    private func merchantActivityWriteState(_ key: String) -> MerchantActivityWriteState {
+        if Self.activityWritesInFlight[key] != nil { return .sending }
+        var query = merchantActivityWriteQuery(key)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return .ready }
+        guard status == errSecSuccess, let data = result as? Data,
+              let raw = String(data: data, encoding: .utf8), let id = UUID(uuidString: raw) else { return .unavailable }
+        return .pending(id)
+    }
+
+    func merchantActivityWriteState(principal: String, merchantID: String) -> MerchantActivityWriteState {
+        guard let key = merchantActivityWriteKey(principal: principal, merchantID: merchantID) else { return .unavailable }
+        return merchantActivityWriteState(key)
+    }
+
+    func beginMerchantActivityWrite(principal: String, merchantID: String) -> UUID? {
+        guard let key = merchantActivityWriteKey(principal: principal, merchantID: merchantID),
+              merchantActivityWriteState(key) == .ready else { return nil }
+        let id = UUID()
+        var attributes = merchantActivityWriteQuery(key)
+        attributes[kSecValueData as String] = Data(id.uuidString.utf8)
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        guard SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess, merchantActivityWriteState(key) == .pending(id) else { return nil }
+        Self.activityWritesInFlight[key] = id
+        return id
+    }
+
+    func finishMerchantActivityWrite(principal: String, merchantID: String, id: UUID, confirmed: Bool) {
+        guard let key = merchantActivityWriteKey(principal: principal, merchantID: merchantID), Self.activityWritesInFlight[key] == id else { return }
+        Self.activityWritesInFlight.removeValue(forKey: key)
+        if confirmed { _ = acknowledgeMerchantActivityWrite(principal: principal, merchantID: merchantID, id: id) }
+    }
+
+    func acknowledgeMerchantActivityWrite(principal: String, merchantID: String, id: UUID) -> Bool {
+        guard let key = merchantActivityWriteKey(principal: principal, merchantID: merchantID),
+              merchantActivityWriteState(key) == .pending(id) else { return false }
+        return SecItemDelete(merchantActivityWriteQuery(key) as CFDictionary) == errSecSuccess && merchantActivityWriteState(key) == .ready
+    }
 
     private func merchantStaffMutationRecoveryKey(_ merchantID: String) -> String? {
         guard merchantID.range(of: "^[1-9][0-9]{0,18}$", options: .regularExpression) != nil else { return nil }

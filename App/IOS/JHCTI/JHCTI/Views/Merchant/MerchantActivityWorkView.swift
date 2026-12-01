@@ -13,6 +13,8 @@ struct MerchantActivityWorkView: View {
     @State private var loading = false
     @State private var saving = false
     @State private var submittingID = ""
+    @State private var writeState: MerchantActivityWriteState = .unavailable
+    @State private var reviewedWriteID: UUID?
     @State private var error: String?
     @State private var notice: String?
     @State private var editing: [String: Any]?
@@ -35,6 +37,7 @@ struct MerchantActivityWorkView: View {
     @State private var requestSequence = 0
 
     private var principal: String? { nativeTourismPrincipal(store.session?.accessToken) }
+    private var writeNeedsReview: Bool { writeState != .ready }
     private var isReadOnly: Bool { Self.intValue(editing?["ReviewStatus"] ?? editing?["reviewStatus"], fallback: -1) == 1 }
 
     var body: some View {
@@ -42,12 +45,15 @@ struct MerchantActivityWorkView: View {
             VStack(alignment: .leading, spacing: 12) {
                 if let notice { Text(notice).font(.caption).foregroundStyle(Brand.primary) }
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
+                writeStatus
                 if let resource = editing {
                     activityEditor(resource)
                 } else {
                     HStack {
                         Button("新建活动") { openNew() }.buttonStyle(.borderedProminent).tint(Brand.primary)
-                        Button("刷新") { Task { await load(page: 1) } }.buttonStyle(.bordered).disabled(loading)
+                            .disabled(loading || writeNeedsReview || !submittingID.isEmpty)
+                        Button(writeNeedsReview ? "刷新并核对" : "刷新") { Task { await load(page: 1, reviewingWrite: true) } }
+                            .buttonStyle(.bordered).disabled(loading || !submittingID.isEmpty)
                     }
                     if loading && rows.isEmpty { ProgressView("正在读取活动…") }
                     if !loading && error == nil && rows.isEmpty { Text("当前商户暂无经营活动。").foregroundStyle(Brand.muted) }
@@ -70,7 +76,7 @@ struct MerchantActivityWorkView: View {
                     Button { Task { await saveDraft(resource: editing) } } label: {
                         Text(saving ? "正在保存…" : "保存草稿").frame(maxWidth: .infinity, minHeight: 24)
                     }.buttonStyle(.borderedProminent).tint(Brand.primary)
-                        .disabled(saving || imageUpload != nil || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(saving || writeNeedsReview || imageUpload != nil || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }.padding(12).frame(maxWidth: .infinity).background(.regularMaterial)
             }
         }
@@ -80,9 +86,37 @@ struct MerchantActivityWorkView: View {
         .onChange(of: principal) { _, _ in
             requestSequence += 1; rows = []; total = 0; editing = nil; resetDraft()
             error = nil; notice = nil; loading = false; saving = false; submittingID = ""
+            reviewedWriteID = nil; refreshWriteState()
         }
         .onDisappear { requestSequence += 1; editing = nil; resetDraft() }
         .onChange(of: selectedPhoto) { _, item in if let item { startImageUpload(item) } }
+    }
+
+    @ViewBuilder private var writeStatus: some View {
+        switch writeState {
+        case .ready: EmptyView()
+        case .sending:
+            if !saving && submittingID.isEmpty { Text("活动请求仍在处理，请稍后刷新。") }
+        case .unavailable:
+            Text("暂时无法读取活动待核对记录。请刷新后重试。").font(.caption).foregroundStyle(.orange)
+        case .pending:
+            Text(editing == nil ? "活动写入结果待核对。请刷新列表，确认原草稿或审核状态。" : "活动写入结果待核对。请返回活动列表查看。")
+                .font(.caption).foregroundStyle(.orange)
+            if editing == nil, !loading, let reviewedWriteID, let principal {
+                Button("已核对，恢复活动操作") {
+                    guard self.principal == principal else { refreshWriteState(); return }
+                    if !store.acknowledgeMerchantActivityWrite(principal: principal, merchantID: merchantID, id: reviewedWriteID) {
+                        error = "待核对记录未能清理，请刷新后重试。"
+                    }
+                    refreshWriteState()
+                }.buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private func refreshWriteState() {
+        writeState = principal.map { store.merchantActivityWriteState(principal: $0, merchantID: merchantID) } ?? .unavailable
+        if let reviewedWriteID, writeState != .pending(reviewedWriteID) { self.reviewedWriteID = nil }
     }
 
     private func activityCard(_ row: [String: Any]) -> some View {
@@ -98,10 +132,10 @@ struct MerchantActivityWorkView: View {
             if !remark.isEmpty { Text("审核意见：\(remark)").font(.caption).foregroundStyle(Brand.muted) }
             HStack(spacing: 10) {
                 Button(status == 1 ? "审核中" : "编辑资料") { Task { await openEditor(row: row) } }
-                    .buttonStyle(.bordered).disabled(status == 1)
+                    .buttonStyle(.bordered).disabled(status == 1 || writeNeedsReview || !submittingID.isEmpty)
                 if status == 0 || status == 3 {
                     Button(submittingID == id ? "提交中…" : "提交审核") { Task { await submit(id: id) } }
-                        .buttonStyle(.borderedProminent).tint(Brand.primary).disabled(!submittingID.isEmpty)
+                        .buttonStyle(.borderedProminent).tint(Brand.primary).disabled(writeNeedsReview || !submittingID.isEmpty)
                 }
             }
         }
@@ -195,13 +229,16 @@ struct MerchantActivityWorkView: View {
         }
     }
 
-    @MainActor private func load(page targetPage: Int) async {
+    @MainActor private func load(page targetPage: Int, reviewingWrite: Bool = false) async {
         guard Int64(merchantID).map({ $0 > 0 }) == true,
               let token = store.session?.accessToken,
               let requestedPrincipal = nativeTourismPrincipal(token), principal == requestedPrincipal else {
             rows = []; total = 0; error = "当前账号或商户范围无效，请返回工作台重新进入。"; loading = false; return
         }
         requestSequence += 1; let sequence = requestSequence
+        if reviewingWrite { reviewedWriteID = nil }
+        refreshWriteState()
+        let writeAtStart = writeState
         loading = true; error = nil; notice = nil
         do {
             guard let response = try await MobileAPI(store: store).get(
@@ -212,12 +249,18 @@ struct MerchantActivityWorkView: View {
                 throw MobileAPIError.unavailable("活动列表响应格式异常，请重试。")
             }
             let count = Self.intValue(response["dataCount"] ?? response["DataCount"], fallback: -1)
-            guard loaded.count <= 20, count >= loaded.count, count >= 0,
-                  loaded.allSatisfy({ Int64(Self.text($0["Id"] ?? $0["id"])).map({ $0 > 0 }) == true }) else {
+            guard Self.intValue(response["page"] ?? response["Page"], fallback: -1) == targetPage,
+                  Self.intValue(response["PageSize"] ?? response["pageSize"], fallback: -1) == 20,
+                  nativeReportExpectedRows(page: targetPage, total: count, pageSize: 20) == loaded.count,
+                  loaded.allSatisfy({ Self.belongsToMerchant($0, merchantID: merchantID) }) else {
                 throw MobileAPIError.unavailable("活动分页数据无效，请刷新重试。")
             }
             guard requestSequence == sequence, nativeTourismPrincipal(store.session?.accessToken) == requestedPrincipal else { return }
             rows = loaded; total = count; page = targetPage
+            refreshWriteState()
+            if reviewingWrite && writeState == writeAtStart, case let .pending(id) = writeState {
+                reviewedWriteID = id
+            }
         } catch is CancellationError {
             // 页面离开或刷新替换请求时，不把取消显示成活动读取故障。
         } catch {
@@ -228,6 +271,7 @@ struct MerchantActivityWorkView: View {
     }
 
     private func openNew() {
+        guard !writeNeedsReview, submittingID.isEmpty else { return }
         resetDraft()
         editing = ["Id": "0", "Version": 0, "ReviewStatus": 0, "ImageUrls": [String](), "Sessions": [[String: Any]](), "SignupFields": [[String: Any]]()]
         error = nil; notice = nil
@@ -235,16 +279,21 @@ struct MerchantActivityWorkView: View {
 
     @MainActor private func openEditor(row: [String: Any]) async {
         let id = Self.text(row["Id"] ?? row["id"])
-        guard !id.isEmpty, let token = store.session?.accessToken,
+        guard !writeNeedsReview, submittingID.isEmpty, Self.activityID(id) != nil, let token = store.session?.accessToken,
               let requestedPrincipal = nativeTourismPrincipal(token), principal == requestedPrincipal else {
             error = "账号已变化，请返回工作台重新进入。"; return
         }
+        resetDraft()
+        let requestedDraft = draftID
         do {
             guard let resource = try await MobileAPI(store: store).get(
                 "/api/JHCTIActivity/GetMyMerchantActivity?merchantId=\(merchantID)&id=\(id)", authenticated: true,
                 expectedPrincipal: requestedPrincipal
             ) as? [String: Any] else { throw MobileAPIError.unavailable("活动资料响应格式异常，请重试。") }
-            guard nativeTourismPrincipal(store.session?.accessToken) == requestedPrincipal else { return }
+            guard draftID == requestedDraft, nativeTourismPrincipal(store.session?.accessToken) == requestedPrincipal else { return }
+            guard Self.belongsToMerchant(resource, merchantID: merchantID), Self.activityID(resource["Id"] ?? resource["id"]) == id else {
+                throw MobileAPIError.unavailable("活动详情与当前商户或活动编号不符，请重新读取。")
+            }
             editing = resource; name = Self.text(resource["Name"] ?? resource["name"])
             description = Self.text(resource["Description"] ?? resource["description"])
             venue = Self.text(resource["Venue"] ?? resource["venue"]); organizer = Self.text(resource["Organizer"] ?? resource["organizer"])
@@ -259,13 +308,13 @@ struct MerchantActivityWorkView: View {
         } catch is CancellationError {
             // 关闭编辑页或切换账号时，忽略已取消的活动详情读取。
         } catch {
-            guard nativeTourismPrincipal(store.session?.accessToken) == requestedPrincipal else { return }
+            guard draftID == requestedDraft, nativeTourismPrincipal(store.session?.accessToken) == requestedPrincipal else { return }
             self.error = error.localizedDescription
         }
     }
 
     @MainActor private func saveDraft(resource: [String: Any]) async {
-        guard !saving, imageUpload == nil, !isReadOnly, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard !saving, !writeNeedsReview, imageUpload == nil, !isReadOnly, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let token = store.session?.accessToken,
               let requestedPrincipal = nativeTourismPrincipal(token), principal == requestedPrincipal else {
             error = "账号已变化或活动名称为空，未保存。"; return
@@ -299,48 +348,66 @@ struct MerchantActivityWorkView: View {
         payload["ActivityStartTime"] = hasSessions ? NSNull() : Self.businessPayload(activityStart)
         payload["ActivityEndTime"] = hasSessions ? NSNull() : Self.businessPayload(activityEnd)
         payload["Capacity"] = hasSessions ? Self.intValue(resource["Capacity"] ?? resource["capacity"]) : (capacityValue ?? 0)
+        guard let writeID = store.beginMerchantActivityWrite(principal: requestedPrincipal, merchantID: merchantID) else {
+            saving = false; refreshWriteState(); error = "无法保存待核对记录，活动未发送。"; return
+        }
+        refreshWriteState()
+        var confirmed = false
+        defer {
+            store.finishMerchantActivityWrite(principal: requestedPrincipal, merchantID: merchantID, id: writeID, confirmed: confirmed)
+            if principal == requestedPrincipal { saving = false; refreshWriteState() }
+        }
         do {
-            _ = try await MobileAPI(store: store).post(
+            let result = try await MobileAPI(store: store).post(
                 "/api/JHCTIActivity/SaveMyMerchantActivity?merchantId=\(merchantID)", body: payload, authenticated: true,
-                expectedPrincipal: requestedPrincipal
+                expectedPrincipal: requestedPrincipal, requireExplicitResponse: true
             )
-            guard nativeTourismPrincipal(store.session?.accessToken) == requestedPrincipal else {
-                editing = nil; error = "账号已变化，保存结果请返回工作台确认。"; return
+            let originalID = Self.text(resource["Id"] ?? resource["id"])
+            guard let savedID = Self.activityID(result), originalID == "0" || savedID == originalID else {
+                throw MobileAPIError.unavailable("活动保存回执编号不符。")
             }
+            confirmed = true
+            guard principal == requestedPrincipal else { return }
             editing = nil; resetDraft(); notice = "经营活动已保存为草稿"; revision += 1
         } catch is CancellationError {
-            if nativeTourismPrincipal(store.session?.accessToken) == requestedPrincipal {
-                self.error = "活动保存结果未确认；请重新读取活动资料核对后再操作。"
-            }
+            // 请求取消时保留原标记，重新打开列表后核对。
         } catch {
-            guard nativeTourismPrincipal(store.session?.accessToken) == requestedPrincipal else { return }
-            self.error = error.localizedDescription
+            confirmed = !Self.isUnconfirmedWrite(error)
+            if confirmed && principal == requestedPrincipal { self.error = error.localizedDescription }
         }
-        if nativeTourismPrincipal(store.session?.accessToken) == requestedPrincipal { saving = false }
     }
 
     @MainActor private func submit(id: String) async {
-        guard !id.isEmpty, submittingID.isEmpty, let token = store.session?.accessToken,
+        guard !writeNeedsReview, Self.activityID(id) != nil, submittingID.isEmpty, let token = store.session?.accessToken,
               let requestedPrincipal = nativeTourismPrincipal(token), principal == requestedPrincipal else {
             error = "账号已变化，请返回工作台重新进入。"; return
         }
+        guard let writeID = store.beginMerchantActivityWrite(principal: requestedPrincipal, merchantID: merchantID) else {
+            refreshWriteState(); error = "无法保存待核对记录，提审未发送。"; return
+        }
+        draftID = UUID()
         submittingID = id; error = nil; notice = nil
+        refreshWriteState()
+        var confirmed = false
+        defer {
+            store.finishMerchantActivityWrite(principal: requestedPrincipal, merchantID: merchantID, id: writeID, confirmed: confirmed)
+            if principal == requestedPrincipal { submittingID = ""; refreshWriteState() }
+        }
         do {
-            _ = try await MobileAPI(store: store).post(
+            let result = try await MobileAPI(store: store).post(
                 "/api/JHCTIActivity/SubmitMyMerchantActivityReview?merchantId=\(merchantID)&id=\(id)", body: [:], authenticated: true,
-                expectedPrincipal: requestedPrincipal
+                expectedPrincipal: requestedPrincipal, requireExplicitResponse: true
             )
-            guard nativeTourismPrincipal(store.session?.accessToken) == requestedPrincipal else { return }
+            guard Self.activityID(result) == id else { throw MobileAPIError.unavailable("活动提审回执编号不符。") }
+            confirmed = true
+            guard principal == requestedPrincipal else { return }
             notice = "已提交平台审核"; revision += 1
         } catch is CancellationError {
-            if nativeTourismPrincipal(store.session?.accessToken) == requestedPrincipal {
-                self.error = "审核申请结果未确认；请刷新活动审核状态后再操作。"
-            }
+            // 请求取消时保留原标记，重新打开列表后核对。
         } catch {
-            guard nativeTourismPrincipal(store.session?.accessToken) == requestedPrincipal else { return }
-            self.error = error.localizedDescription
+            confirmed = !Self.isUnconfirmedWrite(error)
+            if confirmed && principal == requestedPrincipal { self.error = error.localizedDescription }
         }
-        if nativeTourismPrincipal(store.session?.accessToken) == requestedPrincipal { submittingID = "" }
     }
 
     @MainActor private func startImageUpload(_ item: PhotosPickerItem) {
@@ -382,6 +449,19 @@ struct MerchantActivityWorkView: View {
     private static func text(_ value: Any?) -> String {
         guard let value, !(value is NSNull) else { return "" }
         return value as? String ?? String(describing: value)
+    }
+    private static func activityID(_ value: Any?) -> String? {
+        guard let id = value as? String, let number = Int64(id), number > 0, String(number) == id else { return nil }
+        return id
+    }
+    private static func belongsToMerchant(_ resource: [String: Any], merchantID: String) -> Bool {
+        activityID(resource["Id"] ?? resource["id"]) != nil
+            && (resource["ExecutorType"] ?? resource["executorType"]) as? String == "Merchant"
+            && activityID(resource["ExecutorId"] ?? resource["executorId"]) == merchantID
+    }
+    private static func isUnconfirmedWrite(_ error: Error) -> Bool {
+        guard let status = (error as? MobileAPIError)?.httpStatusCode else { return true }
+        return !(400...499).contains(status) || status == 408 || status == 429
     }
     private static func array(_ value: Any?) -> [Any] { value as? [Any] ?? [] }
     private static func isSafeImageURL(_ value: String) -> Bool {
