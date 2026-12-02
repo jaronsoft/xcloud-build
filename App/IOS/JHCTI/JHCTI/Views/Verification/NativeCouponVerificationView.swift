@@ -132,6 +132,8 @@ struct NativeCouponVerificationView: View {
                             verificationEntry
                             if let preview {
                                 VStack(alignment: .leading, spacing: 5) {
+                                    Text("第 2 步 · 核对交易并添加小票")
+                                        .font(.subheadline.weight(.semibold)).foregroundStyle(Brand.ink)
                                     Label(requiresCheckout ? "扫码成功，请填写消费金额" : "验券通过", systemImage: "checkmark.circle.fill")
                                         .font(.headline).foregroundStyle(Brand.primary)
                                     Text(preview["CampaignName"] as? String ?? "平台消费券").font(.headline)
@@ -404,7 +406,7 @@ struct NativeCouponVerificationView: View {
     private var verificationEntry: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("验券与核销").font(.headline)
+                Text("第 1 步 · 扫码验券").font(.headline)
                 Spacer()
                 if preview != nil {
                     Button("重新扫码") { Task { await requestScannerAccess() } }
@@ -417,6 +419,8 @@ struct NativeCouponVerificationView: View {
                         .frame(maxWidth: .infinity, minHeight: 32)
                 }
                 .buttonStyle(.borderedProminent).tint(Brand.primary).disabled(previewing || confirming)
+                Text("验券通过后，可填写交易金额并添加小票照片。")
+                    .font(.footnote).foregroundStyle(Brand.muted)
                 DisclosureGroup("手工输入券码", isExpanded: $manualEntryOpen) {
                     VStack(alignment: .leading, spacing: 8) {
                         TextField("消费券码", text: Binding(get: { code }, set: { value in
@@ -445,10 +449,28 @@ struct NativeCouponVerificationView: View {
                 HStack { receiptButtons }
                 VStack(alignment: .leading) { receiptButtons }
             }
-            Text(receiptPhotoTask != nil ? "正在读取照片…" : receiptPhoto == nil ? "确认核销时上传，图片最大 5 MB。" : "已添加，确认核销时上传。")
-                .font(.footnote).foregroundStyle(Brand.ink)
-            if receiptPhoto != nil || receiptPhotoTask != nil {
-                Button("移除照片") { clearReceiptDraft(); resetRequestKey() }.font(.footnote).disabled(confirming)
+            if let receiptPhoto, let image = UIImage(data: receiptPhoto) {
+                HStack(spacing: 12) {
+                    Image(uiImage: image)
+                        .resizable().scaledToFill()
+                        .frame(width: 72, height: 72)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("小票已附加").font(.subheadline.weight(.medium))
+                        Text("确认核销时与本次交易一并上传")
+                            .font(.caption).foregroundStyle(Brand.muted)
+                    }
+                    Spacer(minLength: 0)
+                    Button("移除") { clearReceiptDraft(); resetRequestKey() }
+                        .font(.footnote).disabled(confirming)
+                }
+                .padding(8)
+                .background(Brand.background, in: RoundedRectangle(cornerRadius: 10))
+            } else if receiptPhotoTask != nil {
+                ProgressView("正在读取照片…")
+            } else {
+                Text("支持 JPG、PNG，最大 5 MB；确认核销时随单上传。")
+                    .font(.caption).foregroundStyle(Brand.muted)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -573,6 +595,8 @@ struct NativeCouponVerificationView: View {
         receiptPhotoTask?.cancel()
         receiptDraftSequence += 1
         let sequence = receiptDraftSequence
+        // 清空选择器绑定，允许用户再次选择同一张照片。
+        receiptPickerItem = nil
         receiptPhoto = nil
         error = nil
         resetRequestKey()
