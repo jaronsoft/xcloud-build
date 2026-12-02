@@ -14,7 +14,7 @@ struct NativeHomeQuickEntrySection: View {
             ForEach(shortcutIndices.indices, id: \.self) { position in
                 let shortcutIndex = shortcutIndices[position]
                 let entry = entries.indices.contains(position) ? entries[position] : nil
-                let iconIndex = iconIndexForEntry(entry, shortcutIndex)
+                let iconAsset = NativeHomeQuickEntryPresentation.iconAsset(for: iconIndexForEntry(entry, shortcutIndex))
                 let rawTitle = entry?["Title"] as? String ?? entry?["title"] as? String
                 let configuredTitle = rawTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let title = configuredTitle.flatMap { $0.isEmpty ? nil : $0 }
@@ -27,10 +27,10 @@ struct NativeHomeQuickEntrySection: View {
                 } label: {
                     VStack(spacing: 4) {
                         if let configuredImage, !configuredImage.isEmpty {
-                            remoteImage(configuredImage, height: 42, fallback: "Quick\(iconIndex % 8)")
+                            remoteImage(configuredImage, height: 42, fallback: iconAsset)
                                 .frame(width: 42, height: 42)
                         } else {
-                            Image("Quick\(iconIndex % 8)").resizable().scaledToFit().frame(width: 42, height: 42)
+                            Image(iconAsset).resizable().scaledToFit().frame(width: 42, height: 42)
                         }
                         Text(title)
                             .font(.system(size: NativeTypography.size(12), weight: .medium))

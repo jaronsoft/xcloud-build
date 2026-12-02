@@ -47,13 +47,10 @@ struct NativeCouponVerificationView: View {
     @State private var actualAmount = ""
     @State private var eligibleAmount = ""
     @State private var actualProductIds: Set<String> = []
-    @State private var reverseTarget: [String: Any]?
-    @State private var reverseReason = ""
     @State private var loading = true
     @State private var previewing = false
     @State private var confirming = false
     @State private var confirmSequence = 0
-    @State private var reversing = false
     @State private var featureOpen = false
     @State private var error: String?
     @State private var scannerOpen = false
@@ -64,11 +61,6 @@ struct NativeCouponVerificationView: View {
     @State private var revision = 0
     @State private var requestId: String?
     @State private var requestFingerprint = ""
-    @State private var reverseRequestId: String?
-    @State private var reverseEpoch = 0
-    @State private var pendingReversals: [NativeCouponReversalAttempt] = []
-    @State private var reversalMessage: String?
-    @State private var reversalTask: Task<Void, Never>?
     @State private var recordRequestSequence = 0
     @State private var previewRequestSequence = 0
     @State private var previewReadTask: Task<Void, Never>?
@@ -94,11 +86,6 @@ struct NativeCouponVerificationView: View {
         guard let principal, (selectedStore?["CanReadCheckout"] as? Bool ?? canRedeem) else { return nil }
         return NativeManualCouponRecovery(principal: principal, merchantId: selectedMerchantId, storeId: selectedStoreId)
     }
-    private var reversalRecovery: NativeManualCouponRecovery? {
-        guard let principal, selectedStore?["CanRead"] as? Bool == true else { return nil }
-        return NativeManualCouponRecovery(principal: principal, merchantId: selectedMerchantId, storeId: selectedStoreId, reversal: true)
-    }
-
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -119,7 +106,7 @@ struct NativeCouponVerificationView: View {
                                         Button(item["Name"] as? String ?? "商户") { startSelectingMerchant(item) }
                                     }
                                 } label: { selectionLabel("商户", selected: merchants.first { $0["Id"] as? String == selectedMerchantId }?["Name"] as? String ?? "选择商户") }
-                                    .disabled(loading || previewing || confirming || reversing)
+                                    .disabled(loading || previewing || confirming)
                                 if !stores.isEmpty {
                                     Menu {
                                         ForEach(stores.indices, id: \.self) { index in
@@ -129,7 +116,7 @@ struct NativeCouponVerificationView: View {
                                             }
                                         }
                                     } label: { selectionLabel("门店", selected: stores.first { $0["Id"] as? String == selectedStoreId }?["Name"] as? String ?? "选择门店") }
-                                    .disabled(loading || previewing || confirming || reversing)
+                                    .disabled(loading || previewing || confirming)
                                 }
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -139,7 +126,6 @@ struct NativeCouponVerificationView: View {
                             .font(.subheadline)
                     }
                     manualRecoveryPanel
-                    reversalRecoveryPanel
                     if selectedStore?["CanReadCheckout"] as? Bool == true { checkoutOrdersPanel }
                     if featureOpen && canRedeem {
                         VStack(alignment: .leading, spacing: 14) {
@@ -221,22 +207,6 @@ struct NativeCouponVerificationView: View {
                                 }
                                 if selectedStore?["CanRead"] as? Bool == true, !records.isEmpty, let error {
                                     Text(error).font(.system(size: NativeTypography.size(14))).foregroundStyle(.red)
-                                }
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    if let target = reverseTarget {
-                        GroupBox(reverseRequestId == nil ? "撤销这笔核销" : "原记录仍为已核销") {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("交易单号：\(target["OrderReference"] as? String ?? "—")。撤销原因会记入核销记录。")
-                                    .font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.muted)
-                                TextField(reverseRequestId == nil ? "撤销原因（2 至 500 字）" : "填写原撤销原因", text: $reverseReason, axis: .vertical).lineLimit(3...5).disabled(reversing)
-                                if let error { Text(error).font(.system(size: NativeTypography.size(14))).foregroundStyle(.red) }
-                                HStack {
-                                    Button("取消") { reverseTarget = nil; reverseReason = "" }.disabled(reversing)
-                                    Spacer()
-                                    Button(reversing ? "正在撤销…" : reverseRequestId == nil ? "确认撤销" : "按原编号重试", role: .destructive) { Task { await reverseRedemption() } }
-                                        .disabled(reversing || reverseReason.trimmingCharacters(in: .whitespacesAndNewlines).count < 2)
                                 }
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -323,10 +293,9 @@ struct NativeCouponVerificationView: View {
                 }
             }
             .task(id: "\(principal ?? "")-\(revision)") { await loadData() }
-            .onAppear { verificationVisible = true; loadManualAttempts(); loadReversalAttempts() }
+            .onAppear { verificationVisible = true; loadManualAttempts() }
             .onChange(of: principal) { _, _ in
                 resetManualRecovery()
-                resetReversalRecovery()
                 previewReadTask?.cancel(); previewReadTask = nil
                 merchantReadTask?.cancel(); merchantReadTask = nil
                 recordReadTask?.cancel(); recordReadTask = nil
@@ -334,15 +303,14 @@ struct NativeCouponVerificationView: View {
                 merchantRequestSequence += 1
                 recordRequestSequence += 1; previewRequestSequence += 1
                 merchants = []; stores = []; records = []; preview = nil; selectedMerchantId = ""; selectedStoreId = ""
-                code = ""; orderReference = ""; actualAmount = ""; eligibleAmount = ""; actualProductIds = []; reverseTarget = nil; error = nil
+                code = ""; orderReference = ""; actualAmount = ""; eligibleAmount = ""; actualProductIds = []; error = nil
                 clearReceiptDraft()
                 resetRequestKey()
-                previewing = false; confirmSequence += 1; confirming = false; reversing = false; confirmDialog = false
+                previewing = false; confirmSequence += 1; confirming = false; confirmDialog = false
                 scannerOpen = false; scannerSessionToken = ""
             }
             .onDisappear {
                 verificationVisible = false; resetManualRecovery()
-                resetReversalRecovery()
                 confirmSequence += 1; confirming = false; confirmDialog = false
                 previewReadTask?.cancel(); previewReadTask = nil
                 merchantReadTask?.cancel(); merchantReadTask = nil
@@ -362,82 +330,18 @@ struct NativeCouponVerificationView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if manualRecoveryTask != nil { ProgressView("正在核对…") }
                     else if pendingManualIds.count == 1, let id = pendingManualIds.first {
-                        Button("核对结果") { checkManualReceipt(id) }.disabled(confirming || reversing)
+                        Button("核对结果") { checkManualReceipt(id) }.disabled(confirming)
                     } else if !pendingManualIds.isEmpty {
                         Menu("核对结果（\(pendingManualIds.count) 笔）") {
                             ForEach(pendingManualIds, id: \.self) { id in
                                 Button(id) { checkManualReceipt(id) }
                             }
-                        }.disabled(confirming || reversing)
+                        }.disabled(confirming)
                     }
                     if let manualRecoveryMessage {
                         Text(manualRecoveryMessage).font(.subheadline).foregroundStyle(Brand.ink)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-    }
-
-    @ViewBuilder private var reversalRecoveryPanel: some View {
-        if reversalRecovery != nil && (!pendingReversals.isEmpty || reversalMessage != nil) {
-            GroupBox("待核对的撤销") {
-                VStack(alignment: .leading, spacing: 6) {
-                    if reversalTask != nil { ProgressView("正在核对…") }
-                    else if pendingReversals.count == 1, let pending = pendingReversals.first {
-                        Button("核对原撤销") { checkReversal(pending) }.disabled(confirming || reversing || manualRecoveryTask != nil)
-                    } else if !pendingReversals.isEmpty {
-                        Menu("核对原撤销（\(pendingReversals.count) 笔）") {
-                            ForEach(pendingReversals, id: \.marker) { pending in
-                                Button("原核销 \(pending.redemptionId)") { checkReversal(pending) }
-                            }
-                        }.disabled(confirming || reversing || manualRecoveryTask != nil)
-                    }
-                    if let reversalMessage { Text(reversalMessage).font(.subheadline).foregroundStyle(Brand.ink) }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-    }
-
-    @MainActor private func resetReversalRecovery() {
-        reverseEpoch += 1
-        reversalTask?.cancel(); reversalTask = nil
-        pendingReversals = []; reversalMessage = nil
-        reverseTarget = nil; reverseReason = ""; reverseRequestId = nil; reversing = false
-    }
-
-    @MainActor private func loadReversalAttempts() {
-        do { pendingReversals = try reversalRecovery?.readReversals() ?? [] }
-        catch { pendingReversals = []; reversalMessage = "撤销待核对编号暂时无法读取。" }
-    }
-
-    @MainActor private func checkReversal(_ pending: NativeCouponReversalAttempt) {
-        guard reversalTask == nil, manualRecoveryTask == nil, !confirming, !reversing, verificationVisible,
-              let principal, let recovery = reversalRecovery, let path = recovery.reversalPath(pending.redemptionId) else { return }
-        let epoch = reverseEpoch
-        reversalMessage = nil; reverseTarget = nil; reverseReason = ""; reverseRequestId = nil; error = nil
-        reversalTask = Task {
-            @MainActor func isCurrent() -> Bool {
-                !Task.isCancelled && verificationVisible && reverseEpoch == epoch && self.principal == principal && reversalRecovery == recovery
-            }
-            defer { if isCurrent() { reversalTask = nil } }
-            do {
-                let value = try await MobileAPI(store: store).get(path, authenticated: true, expectedPrincipal: principal, requireExplicitResponse: true)
-                guard isCurrent() else { return }
-                guard let result = NativeCouponReversalLookup(value, scope: recovery, redemptionId: pending.redemptionId) else {
-                    throw MobileAPIError.unavailable("原核销回执异常。")
-                }
-                switch result {
-                case .missing: reversalMessage = "暂未找到原核销记录，已保留编号。"
-                case .record(let row):
-                    if row["Status"] as? String == "Reversed" {
-                        try recovery.forget(pending.marker); loadReversalAttempts()
-                        reversalMessage = "已核对，原核销记录已撤销。"; startLoadingRecords(page: 1)
-                    } else if featureOpen && row["CanReverse"] as? Bool == true && selectedStore?["CanReverse"] as? Bool == true {
-                        reverseRequestId = pending.requestId; reverseTarget = row
-                    } else { reversalMessage = "原记录仍为已核销，当前不可撤销。" }
-                }
-            } catch {
-                if isCurrent() { reversalMessage = "暂时无法核对撤销结果，已保留编号。" }
             }
         }
     }
@@ -453,7 +357,7 @@ struct NativeCouponVerificationView: View {
     }
 
     @MainActor private func checkManualReceipt(_ id: String) {
-        guard manualRecoveryTask == nil, !confirming, !reversing, pendingManualIds.contains(id),
+        guard manualRecoveryTask == nil, !confirming, pendingManualIds.contains(id),
               let principal, let recovery = manualRecovery, let path = recovery.receiptPath(id) else { return }
         manualRecoveryMessage = nil
         manualRecoveryTask = Task {
@@ -719,13 +623,6 @@ struct NativeCouponVerificationView: View {
             if row["Status"] as? String == "Reversed" {
                 Text("撤销：\(row["ReversalReason"] as? String ?? "—") · \(timeText(row["ReversedAt"]))")
                     .font(.system(size: NativeTypography.size(12))).foregroundStyle(Brand.muted)
-            } else if featureOpen && row["CanReverse"] as? Bool == true && selectedStore?["CanReverse"] as? Bool == true {
-                Button("撤销核销") {
-                    guard reversalTask == nil, !reversing else { return }
-                    if let pending = pendingReversals.first(where: { $0.redemptionId == row["Id"] as? String }) { checkReversal(pending); return }
-                    reverseTarget = row; reverseReason = ""; reverseRequestId = nil
-                }
-                    .font(.system(size: NativeTypography.size(14), weight: .medium)).foregroundStyle(.red)
             }
         }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(Brand.background, in: RoundedRectangle(cornerRadius: 8))
     }
@@ -808,7 +705,6 @@ struct NativeCouponVerificationView: View {
     @MainActor private func selectMerchant(_ merchant: [String: Any]) async {
         guard let expectedPrincipal = principal, let merchantId = merchant["Id"] as? String else { return }
         resetManualRecovery()
-        resetReversalRecovery()
         recordReadTask?.cancel(); recordReadTask = nil
         previewReadTask?.cancel(); previewReadTask = nil
         recordRequestSequence += 1; previewRequestSequence += 1; previewing = false
@@ -835,13 +731,12 @@ struct NativeCouponVerificationView: View {
 
     @MainActor private func selectStore(_ row: [String: Any]) {
         resetManualRecovery()
-        resetReversalRecovery()
         recordReadTask?.cancel(); recordReadTask = nil
         previewReadTask?.cancel(); previewReadTask = nil
         recordRequestSequence += 1; previewRequestSequence += 1; previewing = false
         loading = false
         selectedStoreId = row["Id"] as? String ?? ""; preview = nil; code = ""; records = []; recordPage = 1; recordTotal = 0
-        loadManualAttempts(); loadReversalAttempts()
+        loadManualAttempts()
         clearReceiptDraft()
         receiptRequestSequence += 1; receiptImage = nil; receiptLoadingId = nil; receiptError = nil
         orderReference = defaultOrderReference(merchantName: selectedMerchant?["Name"] as? String ?? "")
@@ -1026,52 +921,6 @@ struct NativeCouponVerificationView: View {
             if store.session?.accessToken == token, recordRequestSequence == requestSequence,
                 selectedMerchantId == merchantId, selectedStoreId == storeId { self.error = error.localizedDescription }
         }
-    }
-
-    @MainActor private func reverseRedemption() async {
-        guard verificationVisible, featureOpen, !reversing, !confirming, reversalTask == nil, manualRecoveryTask == nil,
-              let row = reverseTarget, row["CanReverse"] as? Bool == true, selectedStore?["CanReverse"] as? Bool == true,
-              row["Status"] as? String == "Redeemed", let expectedPrincipal = principal, let recovery = reversalRecovery else { return }
-        let reason = reverseReason.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (2...500).contains(reason.count), let id = row["Id"] as? String else { error = "撤销原因须为 2 至 500 个字符。"; return }
-        guard let expectedClaimId = row["CouponClaimId"] as? String, validId(expectedClaimId),
-              let expectedOrder = row["OrderReference"] as? String, let expectedAmount = decimal(row["ActualAmount"]),
-              let expectedDiscount = decimal(row["DiscountAmount"]),
-              let attempt = NativeCouponReversalAttempt(marker: "\(id):\(reverseRequestId ?? UUID().uuidString)") else {
-            error = "原核销记录无效，请刷新后重试。"; return
-        }
-        do {
-            if let pending = try recovery.readReversals().first(where: { $0.redemptionId == id && $0.requestId != attempt.requestId }) {
-                checkReversal(pending); return
-            }
-            _ = try recovery.remember(attempt.marker); loadReversalAttempts()
-        } catch { self.error = "无法保存待核对编号，请恢复设备存储后重试。"; return }
-        let epoch = reverseEpoch
-        func isCurrent() -> Bool { verificationVisible && reverseEpoch == epoch && principal == expectedPrincipal && reversalRecovery == recovery }
-        reversing = true; error = nil; reversalMessage = nil
-        defer { if isCurrent() { reversing = false } }
-        do {
-            let value = try await MobileAPI(store: store).post("/api/JHCTICouponClaim/ReverseRedemption", body: [
-                "RedemptionId": id, "MerchantId": recovery.merchantId, "StoreId": recovery.storeId,
-                "Reason": reason, "RequestId": attempt.requestId], authenticated: true, expectedPrincipal: expectedPrincipal,
-                canRefresh: false, requireExplicitResponse: true) as? [String: Any]
-            guard isCurrent() else { return }
-            guard let value,
-                  value["Id"] as? String == id, value["CouponClaimId"] as? String == expectedClaimId,
-                  value["CampaignType"] as? String == "Platform", value["Status"] as? String == "Reversed",
-                  value["MerchantId"] as? String == recovery.merchantId, value["StoreId"] as? String == recovery.storeId,
-                  value["PayableAmount"] == nil || value["PayableAmount"] is NSNull, value["ReversalReason"] as? String == reason,
-                  value["OrderReference"] as? String == expectedOrder,
-                  decimal(value["ActualAmount"]) == expectedAmount,
-                  decimal(value["DiscountAmount"]) == expectedDiscount else {
-                throw MobileAPIError.unavailable("撤销回执无法确认，请刷新记录核对。")
-            }
-            do {
-                try recovery.forget(attempt.marker); loadReversalAttempts(); reversalMessage = "核销已撤销。"
-            } catch { reversalMessage = "核销已撤销，本机编号暂时无法清除。" }
-            startLoadingRecords(page: 1)
-        } catch { if isCurrent() { reversalMessage = "撤销结果待核对，请先核对原记录。" } }
-        if isCurrent() { reverseTarget = nil; reverseReason = ""; reverseRequestId = nil }
     }
 
     @MainActor private func requestScannerAccess() async {

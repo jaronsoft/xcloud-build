@@ -41,7 +41,7 @@ enum NativeHomeQuickEntryPresentation {
         "routes": 7, "travel-routes": 7, "dining": 2,
         "restaurants": 2, "food": 2, "guide": 6,
         "articles": 6, "intangible-heritage": 5,
-        "group-buy": 4, "flash-sale": 4, "coupon-center": 4
+        "group-buy": 4, "flash-sale": 4, "coupon-center": fallbackCouponIndex
     ]
 
     private static let targetIconIndexes = [
@@ -54,7 +54,7 @@ enum NativeHomeQuickEntryPresentation {
         "/products": 0, "/shop": 0, "/hotels": 3, "/routes": 7,
         "/travel-routes": 7, "/dining": 2, "/restaurants": 2, "/food": 2,
         "/articles": 6, "/guide": 6, "/intangible-heritage": 5,
-        "/group-buy": 4, "/flash-sale": 4, "/coupon-center": 4
+        "/group-buy": 4, "/flash-sale": 4, "/coupon-center": fallbackCouponIndex
     ]
 
     static func fallbackTitle(for entry: [String: Any]?, index: Int) -> String {
@@ -67,7 +67,7 @@ enum NativeHomeQuickEntryPresentation {
     }
 
     static func iconIndex(for entry: [String: Any]?, fallback: Int) -> Int {
-        guard let entry else { return fallback == fallbackCouponIndex ? internalPageIconIndexes["coupon-center"] ?? 4 : fallback }
+        guard let entry else { return fallback }
         let key = normalizedField(entry, "InternalPageKey", "internalPageKey")
         let title = (entry["Title"] as? String ?? entry["title"] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -76,6 +76,14 @@ enum NativeHomeQuickEntryPresentation {
         let type = normalizedField(entry, "TargetType", "targetType")
         if let index = targetIconIndexes[type] { return index }
         return pathValue(for: entry, values: pathIconIndexes) ?? fallback
+    }
+
+    static func iconAsset(for index: Int) -> String {
+        switch index {
+        case 4: return "QuickActivity"
+        case fallbackCouponIndex: return "QuickCoupon"
+        default: return "Quick\(index % fallbackCouponIndex)"
+        }
     }
 
     private static func defaultTitle(at index: Int) -> String {

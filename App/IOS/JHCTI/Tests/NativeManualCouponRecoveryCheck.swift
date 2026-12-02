@@ -33,26 +33,5 @@ struct NativeManualCouponRecoveryCheck {
                              "ActualAmount": "50"] as [String: Any] {
             precondition(parse(fields.merging([key: value]) { _, new in new }) == nil)
         }
-        let reversal = NativeManualCouponRecovery(principal: "11:session", merchantId: "21", storeId: "31", directory: directory, reversal: true)!
-        let reopenedReversal = NativeManualCouponRecovery(principal: "11:new-session", merchantId: "21", storeId: "31", directory: directory, reversal: true)!
-        let marker = "9007199254740993:\(first)"
-        _ = try reversal.remember(marker)
-        let pending = try reopenedReversal.readReversals()
-        precondition(pending.first?.marker == marker && pending.count == 1)
-        precondition(reversal.reversalPath(pending.first!.redemptionId)?.hasSuffix("redemptionId=9007199254740993&page=1&pageSize=1") == true)
-        precondition(NativeCouponReversalAttempt(marker: "-1:\(first)") == nil && NativeCouponReversalAttempt(marker: "21:bad") == nil)
-        func readReversal(_ row: [String: Any]) -> NativeCouponReversalLookup? {
-            NativeCouponReversalLookup(["data": [row], "page": 1, "PageSize": 1, "pageCount": 1, "dataCount": 1], scope: reversal, redemptionId: "9007199254740993")
-        }
-        let reversed = fields.merging(["Status": "Reversed", "ReversalReason": "合成原因", "CanReverse": false]) { _, new in new }
-        if case .record(let row)? = readReversal(reversed) { precondition(row["Status"] as? String == "Reversed") }
-        else { fatalError("有效撤销回执未通过") }
-        for (key, value) in ["Id": "21", "StoreId": "32", "PayableAmount": 30, "ReversalReason": "", "CanReverse": 0] as [String: Any] {
-            precondition(readReversal(reversed.merging([key: value]) { _, new in new }) == nil)
-        }
-        try reversal.forget(marker)
-        let afterReversal = try reversal.readReversals(), manual = try scope.read()
-        precondition(afterReversal.isEmpty && manual == [second])
-        print("iOS 手工核销回执和原提交编号验证通过")
     }
 }
