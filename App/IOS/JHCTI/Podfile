@@ -1,0 +1,5 @@
+platform :ios, '17.0'
+
+target 'JHCTI' do
+  pod 'WechatOpenSDK', '2.0.9', :modular_headers => true
+end

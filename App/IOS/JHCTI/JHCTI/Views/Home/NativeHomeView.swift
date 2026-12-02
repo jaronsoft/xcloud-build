@@ -143,6 +143,7 @@ struct HomeView: View {
         case "/pages/map/index": onMap()
         case "/pages/discover/index": onBrowse()
         case "/pages/profile/index": onProfile()
+        case "/subpackages/coupons/index": onCouponCenter()
         case "/subpackages/activities/activity/index":
             if let id = destination.id { showActivity(id) }
         case "/subpackages/tourism/article/index":

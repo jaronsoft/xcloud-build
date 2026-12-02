@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(WechatOpenSDK)
+import WechatOpenSDK
+#endif
 
 @main
 struct JHCTIApp: App {
@@ -48,9 +51,63 @@ struct JHCTIApp: App {
             .onChange(of: releases.required?.id) { _, version in
                 if version != nil { splashMinimumElapsed = true }
             }
+            .onOpenURL { NativeCouponWeChatPayment.receive($0) }
+            .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { NativeCouponWeChatPayment.receive($0) }
             // 原生页面以小程序亮色配色为基准，系统夜间模式不应覆盖文本与控件颜色。
             .preferredColorScheme(.light)
         }
+    }
+}
+
+@MainActor
+enum NativeCouponWeChatPayment {
+    static var isAvailable: Bool {
+        #if canImport(WechatOpenSDK)
+        guard let appId = Bundle.main.object(forInfoDictionaryKey: "JHCTIWeChatAppId") as? String, appId.hasPrefix("wx"),
+              let link = Bundle.main.object(forInfoDictionaryKey: "JHCTIWeChatUniversalLink") as? String,
+              URL(string: link)?.scheme == "https" else { return false }
+        return WXApi.isWXAppInstalled()
+        #else
+        return false
+        #endif
+    }
+
+    static func open(_ payload: [String: String]) throws {
+        #if canImport(WechatOpenSDK)
+        guard let appId = payload["appId"], appId == Bundle.main.object(forInfoDictionaryKey: "JHCTIWeChatAppId") as? String,
+              let link = Bundle.main.object(forInfoDictionaryKey: "JHCTIWeChatUniversalLink") as? String,
+              let url = URL(string: link), url.scheme == "https", url.host != nil,
+              let partner = payload["partnerId"], let prepay = payload["prepayId"], let nonce = payload["nonceStr"],
+              let timestamp = payload["timeStamp"].flatMap(UInt32.init), let signature = payload["sign"],
+              payload["package"] == "Sign=WXPay" else {
+            throw MobileAPIError.unavailable("微信支付配置或凭据无效")
+        }
+        guard WXApi.registerApp(appId, universalLink: link), WXApi.isWXAppInstalled() else {
+            throw MobileAPIError.unavailable("请安装微信并核对 App 支付配置")
+        }
+        let request = PayReq()
+        request.partnerId = partner
+        request.prepayId = prepay
+        request.nonceStr = nonce
+        request.timeStamp = timestamp
+        request.package = "Sign=WXPay"
+        request.sign = signature
+        WXApi.send(request, completion: nil)
+        #else
+        throw MobileAPIError.unavailable("此版本的微信收银台尚未启用")
+        #endif
+    }
+
+    static func receive(_ url: URL) {
+        #if canImport(WechatOpenSDK)
+        _ = WXApi.handleOpen(url, delegate: nil)
+        #endif
+    }
+
+    static func receive(_ activity: NSUserActivity) {
+        #if canImport(WechatOpenSDK)
+        _ = WXApi.handleOpenUniversalLink(activity, delegate: nil)
+        #endif
     }
 }
 

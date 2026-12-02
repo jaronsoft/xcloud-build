@@ -313,11 +313,28 @@ struct ResourceView: View {
         }
     }
 
+    private func hasActiveNearbyLocation(_ location: CLLocation) -> Bool {
+        mapActive && scenePhase == .active && selectedManualRegion.isEmpty
+            && locator.location?.timestamp == location.timestamp
+    }
+
     private func loadNearby(_ location: CLLocation) async {
+        guard !Task.isCancelled, hasActiveNearbyLocation(location) else { return }
         loadSequence += 1
         let sequence = loadSequence
         let requestKeyword = keyword
         let resourceType = nearbyResourceType
+        let expiresAt = nativeMapLocationDisplayExpiresAt(sampleAt: location.timestamp, receivedAt: Date())
+        func canUseLocation() -> Bool {
+            guard sequence == loadSequence, !Task.isCancelled, hasActiveNearbyLocation(location) else { return false }
+            // 网络结果可能先于过期计时器回到主线程。
+            guard Date() < expiresAt else {
+                expireNearbyLocation("附近结果已过期，请重新查找附近\(nearbyResourceTitle)。")
+                return false
+            }
+            return true
+        }
+        guard canUseLocation() else { return }
         loading = true; error = nil; nearbyResultsActive = false
         nearbyResourceWarning = nil
         nearbyResourceRetryError = nil
@@ -325,7 +342,7 @@ struct ResourceView: View {
         do {
             let (items, failedSystems) = try await nativeFetchNearbyResources(
                 store: store, location: location, keyword: requestKeyword, resourceType: resourceType)
-            guard sequence == loadSequence, !Task.isCancelled else { return }
+            guard canUseLocation() else { return }
             resources = items
             nearbyResultsKeyword = requestKeyword
             nearbyResultsActive = true
@@ -334,7 +351,7 @@ struct ResourceView: View {
                 nearbyResourceWarning = "部分坐标系查询未完成，附近\(resourceType == "Facility" ? "服务设施" : "景点")结果可能不完整。"
             }
         } catch {
-            guard sequence == loadSequence, !Task.isCancelled else { return }
+            guard canUseLocation() else { return }
             self.error = error.localizedDescription
         }
         if sequence == loadSequence { loading = false }
@@ -390,6 +407,7 @@ struct ResourceView: View {
                 }
             }
             do {
+                guard retryRequestStillCurrent() else { return }
                 let (items, remainingFailedSystems) = try await nativeFetchNearbyResources(
                     store: store, location: location, keyword: requestKeyword, resourceType: resourceType,
                     coordinateSystems: failedSystems, allowEmptyResults: true)
@@ -479,8 +497,14 @@ struct ResourceView: View {
     }
 
     private func loadNearbyActivities(_ location: CLLocation, clearResults: Bool = true) async {
+        guard !Task.isCancelled, hasActiveNearbyLocation(location) else { return }
         nearbyActivitiesSequence += 1
         let sequence = nearbyActivitiesSequence
+        let expiresAt = nativeMapLocationDisplayExpiresAt(sampleAt: location.timestamp, receivedAt: Date())
+        func canUseLocation() -> Bool {
+            sequence == nearbyActivitiesSequence && !Task.isCancelled && Date() < expiresAt && hasActiveNearbyLocation(location)
+        }
+        guard canUseLocation() else { return }
         nearbyActivitiesLoading = true; nearbyActivitiesError = nil
         if clearResults {
             nearbyActivities = []
@@ -513,7 +537,7 @@ struct ResourceView: View {
         }
         func readIfRequested(_ index: Int) async throws -> Data? {
             let (coordinate, system) = coordinates[index]
-            guard requestedSystems.contains(system) else { return nil }
+            guard canUseLocation(), requestedSystems.contains(system) else { return nil }
             return try await read(coordinate, system: system)
         }
         async let first = readIfRequested(0)
@@ -528,19 +552,13 @@ struct ResourceView: View {
             }
             return
         } catch {
-            NativeNearbyCallbackGate.applyIfCurrent({ sequence == nearbyActivitiesSequence }) {
+            NativeNearbyCallbackGate.applyIfCurrent({ canUseLocation() }) {
                 nearbyActivitiesError = "附近活动暂时无法加载，请稍后重试。"
                 nearbyActivitiesLoading = false
             }
             return
         }
-        let now = Date()
-        _ = NativeNearbyCallbackGate.applyIfCurrent({
-            sequence == nearbyActivitiesSequence && !Task.isCancelled
-                && locator.location?.timestamp == location.timestamp
-                && now < nativeMapLocationDisplayExpiresAt(sampleAt: location.timestamp, receivedAt: now)
-                && mapActive && scenePhase == .active && selectedManualRegion.isEmpty
-        }) {
+        _ = NativeNearbyCallbackGate.applyIfCurrent({ canUseLocation() }) {
         let failedSystems = Set(coordinates.indices.compactMap { index -> String? in
             requestedSystems.contains(coordinates[index].1) && results[index] == nil ? coordinates[index].1 : nil
         })

@@ -139,6 +139,7 @@ func normalizeHomeBannerTargetPath(_ value: String) -> String? {
           !components.path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { return nil }
     let pageAliases: [String: String] = [
         "/map": "/pages/map/index", "/discover": "/pages/discover/index",
+        "/coupon-center": "/subpackages/coupons/index",
         "/attractions": "/pages/map/index", "/tickets": "/pages/map/index",
         "/activities": "/subpackages/activities/activities/index",
         "/articles": "/subpackages/tourism/articles/index",

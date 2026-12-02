@@ -40,6 +40,7 @@ struct DiscoverView: View {
     @State private var moreError: String?
     @State private var moreRequiresRestart = false
     @State private var searchSequence = 0
+    @State private var searchPrincipal: String?
     @State private var error: String?
     @State private var showSceneScanner = false
     @State private var scanBusy = false
@@ -47,10 +48,12 @@ struct DiscoverView: View {
     @State private var scanSequence = 0
     @State private var scannedTarget: [String: Any]?
 
-    private var currentHistoryPrincipal: String? { nativeTourismPrincipal(store.session?.accessToken) }
+    private var currentSessionPrincipal: String? { nativeTourismPrincipal(store.session?.accessToken) }
 
     var body: some View {
-        let historyLoadKey = SearchHistoryLoadKey(principal: currentHistoryPrincipal, revision: historyRevision)
+        let principal = currentSessionPrincipal
+        let historyLoadKey = SearchHistoryLoadKey(principal: principal, revision: historyRevision)
+        let searchBelongsToSession = searchPrincipal == principal
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -81,19 +84,19 @@ struct DiscoverView: View {
                     HStack(spacing: 8) {
                         TextField("搜索江都文旅内容", text: $keyword)
                             .font(.system(size: NativeTypography.size(14))).submitLabel(.search)
-                            .onSubmit { Task { await searchNow() } }
-                        Button("搜索") { Task { await searchNow() } }
+                            .onSubmit { Task { await searchNow(for: keyword, principal: principal) } }
+                        Button("搜索") { Task { await searchNow(for: keyword, principal: principal) } }
                             .font(.system(size: NativeTypography.size(14), weight: .semibold))
                             .foregroundStyle(.white).padding(.horizontal, 20).frame(height: 36)
                             .background(Brand.primary, in: Capsule())
                     }
                     .padding(8).background(.white, in: RoundedRectangle(cornerRadius: 12))
-                    if loading { ProgressView().tint(Brand.primary) }
-                    if let error {
-                        Button("\(error)　点此重试") { Task { await searchNow(for: searchedKeyword) } }
+                    if searchBelongsToSession && loading { ProgressView().tint(Brand.primary) }
+                    if searchBelongsToSession, let error {
+                        Button("\(error)　点此重试") { Task { await searchNow(for: searchedKeyword, principal: principal) } }
                             .font(.system(size: NativeTypography.size(14))).foregroundStyle(.red)
                     }
-                    if searchedKeyword.isEmpty {
+                    if !searchBelongsToSession || searchedKeyword.isEmpty {
                         if moduleStatusLoading || moduleStatusError {
                             HStack(spacing: 10) {
                                 Text(moduleStatusLoading ? "正在确认服务开放状态…"
@@ -120,7 +123,7 @@ struct DiscoverView: View {
                                 HStack {
                                     ForEach(hotwords.indices, id: \.self) { index in
                                         let word = hotwords[index]
-                                        Button(word) { keyword = word; Task { await searchNow() } }
+                                        Button(word) { keyword = word; Task { await searchNow(for: word, principal: principal) } }
                                             .font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.primary)
                                             .padding(.horizontal, 12).padding(.vertical, 8)
                                             .background(Color(red: 0.9, green: 0.95, blue: 0.93), in: Capsule())
@@ -128,21 +131,27 @@ struct DiscoverView: View {
                                 }
                             }
                         }
+                    } else if moreRequiresRestart {
+                        Button("搜索结果已发生变化。　重新搜索") {
+                            Task { await searchNow(for: searchedKeyword, principal: principal) }
+                        }
+                        .font(.system(size: NativeTypography.size(14))).foregroundStyle(.red)
                     } else {
                         if !loading && results.isEmpty && error == nil {
                             Text("没有找到已发布的相关内容。")
                                 .font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.muted)
                         }
                         ForEach(results.indices, id: \.self) { index in
+                            let result = results[index]
                             NavigationLink {
-                                searchDestination(results[index])
+                                searchDestination(result)
                             } label: {
                                 HStack(spacing: 10) {
-                                    searchCover(results[index]["ImageUrl"] as? String)
+                                    searchCover(result["ImageUrl"] as? String)
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(results[index]["Title"] as? String ?? "文旅内容")
+                                        Text(result["Title"] as? String ?? "文旅内容")
                                             .font(.system(size: NativeTypography.size(16), weight: .semibold)).foregroundStyle(Brand.ink)
-                                        Text(results[index]["Summary"] as? String ?? "查看详情")
+                                        Text(result["Summary"] as? String ?? "查看详情")
                                             .font(.system(size: NativeTypography.size(14))).lineLimit(1).foregroundStyle(Brand.muted)
                                     }
                                     Spacer()
@@ -157,16 +166,13 @@ struct DiscoverView: View {
                         }
                         if !results.isEmpty && results.count < min(resultTotal, maximumSearchResults) {
                             if let moreError {
-                                Button("\(moreError)　\(moreRequiresRestart ? "重新搜索" : "点此重试")") {
-                                    Task {
-                                        if moreRequiresRestart { await searchNow(for: searchedKeyword) }
-                                        else { await loadMoreSearchResults() }
-                                    }
+                                Button("\(moreError)　点此重试") {
+                                    Task { await loadMoreSearchResults(principal: principal) }
                                 }
                                     .font(.system(size: NativeTypography.size(14))).foregroundStyle(.red)
                             } else {
                                 Button {
-                                    Task { await loadMoreSearchResults() }
+                                    Task { await loadMoreSearchResults(principal: principal) }
                                 } label: {
                                     HStack(spacing: 6) {
                                         if loadingMore { ProgressView().tint(Brand.primary) }
@@ -225,11 +231,18 @@ struct DiscoverView: View {
             .task { await loadLanding() }
             .task(id: initialKeyword) {
                 // 深链搜索独立于服务状态和热词加载，较慢的读取不会覆盖用户随后输入的关键词。
-                guard !initialKeyword.isEmpty else { return }
+                guard !initialKeyword.isEmpty, currentSessionPrincipal == principal else { return }
                 keyword = initialKeyword
-                await searchNow(for: initialKeyword)
+                await searchNow(for: initialKeyword, principal: principal)
             }
             .task(id: historyLoadKey) { await loadSearchHistory(principal: historyLoadKey.principal) }
+            .onChange(of: currentSessionPrincipal, initial: true) { _, principal in
+                guard searchPrincipal != principal else { return }
+                searchPrincipal = principal
+                keyword = ""
+                searchedKeyword = ""
+                resetSearchResults()
+            }
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active {
                     scanSequence += 1
@@ -400,7 +413,7 @@ struct DiscoverView: View {
                     ForEach(Array(searchHistory.enumerated()), id: \.offset) { _, word in
                         Button(word) {
                             keyword = word
-                            Task { await searchNow(for: word) }
+                            Task { await searchNow(for: word, principal: principal) }
                         }
                         .font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.primary)
                         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -492,7 +505,7 @@ struct DiscoverView: View {
     }
 
     private func loadSearchHistory(principal: String?) async {
-        guard !Task.isCancelled, currentHistoryPrincipal == principal else { return }
+        guard !Task.isCancelled, currentSessionPrincipal == principal else { return }
         if historyPrincipal != principal {
             historyPrincipal = principal
             searchHistory = []
@@ -505,11 +518,11 @@ struct DiscoverView: View {
         let requestID = historyRequestSequence
         historyBusy = true
         historyError = nil
-        defer { if currentHistoryPrincipal == principal && historyRequestSequence == requestID { historyBusy = false } }
+        defer { if currentSessionPrincipal == principal && historyRequestSequence == requestID { historyBusy = false } }
         do {
             let response = try await MobileAPI(store: store).get("/api/JHCTISearch/GetMyHistory", authenticated: true,
                 expectedPrincipal: principal)
-            guard !Task.isCancelled, currentHistoryPrincipal == principal, historyRequestSequence == requestID else { return }
+            guard !Task.isCancelled, currentSessionPrincipal == principal, historyRequestSequence == requestID else { return }
             guard let rows = response as? [[String: Any]] else {
                 throw MobileAPIError.unavailable("搜索记录回执格式异常，请重试。")
             }
@@ -521,24 +534,24 @@ struct DiscoverView: View {
                 return word
             }.prefix(20).map { $0 }
         } catch is CancellationError { return }
-        catch { if !Task.isCancelled && currentHistoryPrincipal == principal && historyRequestSequence == requestID { historyError = "搜索记录暂时无法加载。" } }
+        catch { if !Task.isCancelled && currentSessionPrincipal == principal && historyRequestSequence == requestID { historyError = "搜索记录暂时无法加载。" } }
     }
 
     private func clearSearchHistory(principal: String) async {
-        guard currentHistoryPrincipal == principal, !historyBusy, clearingHistoryFor.insert(principal).inserted else { return }
+        guard currentSessionPrincipal == principal, !historyBusy, clearingHistoryFor.insert(principal).inserted else { return }
         historyRequestSequence += 1
         historyClearUnconfirmed = false
         defer {
             clearingHistoryFor.remove(principal)
-            if currentHistoryPrincipal == principal { historyRevision += 1 }
+            if currentSessionPrincipal == principal { historyRevision += 1 }
         }
         do {
             let result = try await MobileAPI(store: store).delete("/api/JHCTISearch/ClearMyHistory", authenticated: true,
                 expectedPrincipal: principal, requireExplicitResponse: true)
             guard (result as? String) == "" else { throw MobileAPIError.unavailable("清空搜索记录回执格式异常。") }
-            if currentHistoryPrincipal == principal { searchHistory = [] }
+            if currentSessionPrincipal == principal { searchHistory = [] }
         } catch {
-            if currentHistoryPrincipal == principal { historyClearUnconfirmed = true }
+            if currentSessionPrincipal == principal { historyClearUnconfirmed = true }
         }
     }
 
@@ -559,33 +572,44 @@ struct DiscoverView: View {
         moduleStatusLoading = false
     }
 
-    private func searchNow(for term: String? = nil) async {
-        guard !Task.isCancelled else { return }
-        let query = (term ?? keyword).trimmingCharacters(in: .whitespacesAndNewlines)
+    private func resetSearchResults() {
         searchSequence += 1
-        let sequence = searchSequence
-        resultPage = 1; resultTotal = 0; results = []; moreError = nil; moreRequiresRestart = false; loading = false; loadingMore = false
+        resultPage = 1
+        resultTotal = 0
+        results = []
         continuationToken = nil
-        guard !query.isEmpty else { searchedKeyword = ""; loading = false; return }
+        loading = false
+        loadingMore = false
+        error = nil
+        moreError = nil
+        moreRequiresRestart = false
+    }
+
+    private func searchNow(for term: String, principal requestPrincipal: String?) async {
+        guard !Task.isCancelled, currentSessionPrincipal == requestPrincipal else { return }
+        let query = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchPrincipal = requestPrincipal
+        resetSearchResults()
+        let sequence = searchSequence
         searchedKeyword = query
+        guard !query.isEmpty else { return }
         guard query.utf16.count <= 80 else {
             error = "搜索词最多 80 个字符，请缩短后再试。"
-            loading = false
             return
         }
-        loading = true; error = nil
-        defer { if sequence == searchSequence { loading = false } }
-        let requestToken = store.session?.accessToken
-        let requestPrincipal = requestToken.map { MobileAPI(store: store).nativeTourismPrincipal($0) }
+        // 请求层可能刷新访问令牌；只要账号与会话仍一致，就应接收本次回执。
+        func isCurrent() -> Bool { sequence == searchSequence && currentSessionPrincipal == requestPrincipal }
+        loading = true
+        defer { if isCurrent() { loading = false } }
         do {
             guard let requestPath = searchRequestPath(keyword: query, page: 1),
                   let page = try await MobileAPI(store: store).get(requestPath,
-                    authenticated: requestToken != nil,
+                    authenticated: requestPrincipal != nil,
                     expectedPrincipal: requestPrincipal) as? [String: Any],
                   let parsed = nativeSearchResultPage(page, page: 1, pageSize: 20) else {
                 throw MobileAPIError.unavailable("搜索结果格式异常，请重试。")
             }
-            guard sequence == searchSequence, !Task.isCancelled, store.session?.accessToken == requestToken else { return }
+            guard isCurrent(), !Task.isCancelled else { return }
             results = parsed.rows; resultTotal = parsed.total; resultPage = 1
             continuationToken = parsed.continuationToken
             if requestPrincipal != nil {
@@ -595,35 +619,32 @@ struct DiscoverView: View {
         } catch is CancellationError {
             return
         } catch {
-            guard sequence == searchSequence, !Task.isCancelled,
-                  store.session?.accessToken == requestToken else { return }
+            guard isCurrent(), !Task.isCancelled else { return }
             self.error = error.localizedDescription
         }
     }
 
-    private func loadMoreSearchResults() async {
+    private func loadMoreSearchResults(principal requestPrincipal: String?) async {
         guard !loadingMore, !loading, results.count < resultTotal,
-              !searchedKeyword.isEmpty else { return }
+              !searchedKeyword.isEmpty, searchPrincipal == requestPrincipal,
+              currentSessionPrincipal == requestPrincipal else { return }
         let sequence = searchSequence
         let nextPage = resultPage + 1
         let previousToken = continuationToken
-        let requestToken = store.session?.accessToken
         let api = MobileAPI(store: store)
-        let requestPrincipal = requestToken.map { api.nativeTourismPrincipal($0) }
+        func isCurrent() -> Bool { sequence == searchSequence && currentSessionPrincipal == requestPrincipal }
         loadingMore = true; moreError = nil
-        defer { if sequence == searchSequence { loadingMore = false } }
+        defer { if isCurrent() { loadingMore = false } }
         do {
             guard let requestPath = searchRequestPath(keyword: searchedKeyword, page: nextPage, continuationToken: previousToken),
                   let response = try await api.get(requestPath,
-                    authenticated: requestToken != nil,
+                    authenticated: requestPrincipal != nil,
                     expectedPrincipal: requestPrincipal) as? [String: Any] else {
                 throw MobileAPIError.unavailable("搜索结果格式异常，请重试。")
             }
-            guard sequence == searchSequence, !Task.isCancelled,
-                  store.session.map({ api.nativeTourismPrincipal($0.accessToken) }) == requestPrincipal else { return }
+            guard isCurrent(), !Task.isCancelled else { return }
             if nativeSearchPageIsOutOfRange(response, page: nextPage, pageSize: 20) {
-                moreError = "搜索结果已发生变化。"
-                moreRequiresRestart = true
+                requireSearchRestart()
                 return
             }
             guard let parsed = nativeSearchResultPage(response, page: nextPage, pageSize: 20) else {
@@ -642,18 +663,25 @@ struct DiscoverView: View {
             guard nextKeys.count == parsed.rows.count, Set(nextKeys).count == nextKeys.count,
                   existingKeys.isDisjoint(with: nextKeys), parsed.total == resultTotal,
                   (previousToken == nil) == (parsed.continuationToken == nil) else {
-                moreError = "搜索结果已发生变化。"
-                moreRequiresRestart = true
+                requireSearchRestart()
                 return
             }
             results.append(contentsOf: parsed.rows); resultPage = nextPage
             continuationToken = parsed.continuationToken
         } catch {
-            guard sequence == searchSequence, !Task.isCancelled, !(error is CancellationError),
-                  store.session.map({ api.nativeTourismPrincipal($0.accessToken) }) == requestPrincipal else { return }
-            moreRequiresRestart = (error as? MobileAPIError)?.httpStatusCode == searchContentChangedStatus
-            moreError = moreRequiresRestart ? "搜索结果已发生变化。" : error.localizedDescription
+            guard isCurrent(), !Task.isCancelled, !(error is CancellationError) else { return }
+            if (error as? MobileAPIError)?.httpStatusCode == searchContentChangedStatus {
+                requireSearchRestart()
+            } else {
+                moreError = error.localizedDescription
+            }
         }
+    }
+
+    private func requireSearchRestart() {
+        // 服务端判定旧分页失效后保留关键词，撤下可能已经下线的结果。
+        resetSearchResults()
+        moreRequiresRestart = true
     }
 
     private func searchRequestPath(keyword: String, page: Int, continuationToken: String? = nil) -> String? {
@@ -669,6 +697,8 @@ struct DiscoverView: View {
         ]
         if let continuationToken { items.append(URLQueryItem(name: "continuationToken", value: continuationToken)) }
         components.queryItems = items
+        // ASP.NET 查询绑定会把未编码的加号解读为空格，保留关键词中的字面加号。
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         return components.string
     }
 }

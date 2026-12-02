@@ -4,6 +4,8 @@ import UIKit
 struct NativeCouponsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     @ScaledMetric(relativeTo: .footnote) private var statusFontSize: CGFloat = 14
     @ScaledMetric(relativeTo: .largeTitle) private var couponAmountFontSize: CGFloat = 32
     @ObservedObject var store: SessionStore
@@ -35,8 +37,12 @@ struct NativeCouponsView: View {
     @State private var qrImage: Data?
     @State private var qrTitle = "消费券"
     @State private var qrCoupon: [String: Any]?
-    @State private var qrLoadingID = ""
-    @State private var qrErrorID = ""
+    @State private var qrIssuedAt = Date.distantPast
+    @State private var scanStatus = ""
+    @State private var checkoutOrder: [String: Any]?
+    @State private var checkoutError: String?
+    @State private var checkoutBusy = false
+    @State private var awaitingCheckoutId: String?
     @State private var revision = 0
     @State private var requestSequence = 0
 
@@ -238,7 +244,7 @@ struct NativeCouponsView: View {
         .sheet(isPresented: $identityProfileOpen) {
             NativeIdentityConsentView(store: store)
         }
-        .sheet(isPresented: Binding(get: { qrImage != nil }, set: { if !$0 { qrImage = nil; qrCoupon = nil } })) {
+        .sheet(isPresented: Binding(get: { qrCoupon != nil }, set: { if !$0 { closeCouponSheet() } })) {
             NavigationStack {
                 VStack(spacing: 14) {
                     Text(qrTitle).font(.headline)
@@ -250,16 +256,38 @@ struct NativeCouponsView: View {
                         Text("领取时间 \(dateText(field(qrCoupon, "ClaimedAt")))")
                             .font(.footnote).foregroundStyle(Brand.muted)
                     }
-                    if let qrImage, let image = UIImage(data: qrImage) {
+                    if let checkoutOrder {
+                        couponCheckoutContent(checkoutOrder)
+                    } else if scanStatus == "Scanned" {
+                        Label("店员已扫码，等待录入金额", systemImage: "checkmark.circle.fill")
+                            .font(.headline).foregroundStyle(Brand.primary)
+                    } else if scanStatus == "Reserved" {
+                        ProgressView("正在读取付款金额…")
+                    } else if scanStatus == "ScanExpired" {
+                        Text("录入已超时，正在刷新券码。")
+                    } else if let qrImage, Date().timeIntervalSince(qrIssuedAt) < 120, let image = UIImage(data: qrImage) {
                         Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
                             .frame(maxWidth: 280, maxHeight: 280).padding(12)
                             .background(.white, in: RoundedRectangle(cornerRadius: 12))
+                        Text("请让店员扫码，二维码会自动刷新。").font(.caption).foregroundStyle(Brand.muted)
+                    } else if scanStatus == "Expired" || scanStatus == "Redeemed" {
+                        Text(scanStatus == "Expired" ? "消费券已过期" : "消费券已核销")
+                    } else {
+                        ProgressView("正在读取消费券状态…")
                     }
-                    Text("请让商户扫码核验；核销结果以服务端确认为准。")
-                        .font(.caption).foregroundStyle(Brand.muted).multilineTextAlignment(.center)
+                    if let checkoutError { Text(checkoutError).font(.footnote).foregroundStyle(.red) }
                 }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Brand.background).navigationTitle("出示消费券")
-                    .toolbar { Button("关闭") { qrImage = nil; qrCoupon = nil } }
+                    .background(Brand.background).navigationTitle(checkoutOrder == nil ? "出示消费券" : "确认付款")
+                    .toolbar { Button("关闭") { closeCouponSheet() }.disabled(checkoutBusy) }
+                    .interactiveDismissDisabled(checkoutBusy)
+                    .task(id: "\(scenePhase)-\(display(qrCoupon.flatMap { field($0, "Id") }) ?? "")") {
+                        if scenePhase == .active { await watchCouponCheckout() }
+                    }
+                    .task(id: qrIssuedAt) {
+                        guard qrImage != nil else { return }
+                        try? await Task.sleep(for: .seconds(max(0, qrIssuedAt.addingTimeInterval(120).timeIntervalSinceNow)))
+                        if !Task.isCancelled { qrImage = nil }
+                    }
             }
         }
     }
@@ -483,7 +511,6 @@ struct NativeCouponsView: View {
     }
 
     @ViewBuilder private func couponCard(_ item: [String: Any]) -> some View {
-        let id = display(field(item, "Id")) ?? ""
         let type = display(field(item, "CampaignType")) ?? ""
         let state = display(field(item, "Status")) ?? ""
         let amount = couponMoney(field(item, "CouponAmount"))
@@ -531,17 +558,20 @@ struct NativeCouponsView: View {
                 Text("政府消费券按活动规则核验，当前券包不提供平台扫码入口。")
                     .font(.caption).foregroundStyle(Brand.muted)
             } else if state == "Available" && type == "Platform" {
-                Text(qrErrorID == id ? "二维码暂不可用，点击券卡重试。" : qrLoadingID == id ? "正在准备消费券二维码…" : "点击整张券卡出示核销二维码")
+                Text("点击整张券卡出示核销二维码")
                     .font(.caption.weight(.semibold)).foregroundStyle(Brand.primary)
             } else if state == "Available" {
                 Text("券类型暂无法确认，请联系平台核对后再使用。")
                     .font(.caption).foregroundStyle(.red)
             }
+            if ["Reserved", "Redeemed"].contains(state), field(item, "CheckoutOrderId") is String {
+                Button(state == "Reserved" ? "查看待支付单" : "查看现场订单") { openCouponSheet(item) }
+            }
         }
         if available && type == "Platform" && amount != nil && minimum != nil {
             couponTicket(amount: amount, minimum: minimum, available: available) { details.foregroundStyle(ink) }
                 .contentShape(Rectangle())
-                .onTapGesture { Task { await showQr(item) } }
+                .onTapGesture { openCouponSheet(item) }
                 .accessibilityAddTraits(.isButton)
                 .accessibilityHint("轻点券卡出示消费券核销二维码")
         } else {
@@ -608,7 +638,7 @@ struct NativeCouponsView: View {
         }
         requestSequence += 1; let sequence = requestSequence
         loading = true; error = nil; retryPage = nil; retryTab = nil
-        if target == 1 { coupons = []; couponTotal = 0; qrImage = nil; qrCoupon = nil }
+        if target == 1 { coupons = []; couponTotal = 0 }
         else { loadingMore = true }
         defer { if sequence == requestSequence { loading = false; loadingMore = false } }
         do {
@@ -842,21 +872,148 @@ struct NativeCouponsView: View {
         }
     }
 
-    @MainActor private func showQr(_ coupon: [String: Any]) async {
-        guard let token = store.session?.accessToken else { onLogin(); return }
-        let id = display(field(coupon, "Id")) ?? ""
-        guard Int64(id).map({ $0 > 0 }) == true, qrLoadingID.isEmpty else { return }
-        qrLoadingID = id; qrErrorID = ""
-        defer { if qrLoadingID == id { qrLoadingID = "" } }
+    private func openCouponSheet(_ coupon: [String: Any]) {
+        guard store.session?.accessToken != nil else { onLogin(); return }
+        closeCouponSheet()
+        qrTitle = "平台消费券 · \(display(field(coupon, "CampaignName")) ?? "未命名券")"
+        qrCoupon = coupon
+    }
+
+    private func closeCouponSheet() {
+        qrImage = nil
+        qrCoupon = nil
+        qrIssuedAt = .distantPast
+        scanStatus = ""
+        checkoutOrder = nil
+        checkoutError = nil
+        awaitingCheckoutId = nil
+    }
+
+    @MainActor private func watchCouponCheckout() async {
+        guard let coupon = qrCoupon, let id = field(coupon, "Id") as? String,
+              Int64(id).map({ $0 > 0 }) == true, let token = store.session?.accessToken else { return }
+        let api = MobileAPI(store: store)
+        let principal = api.nativeTourismPrincipal(token)
+        let openedOrder = field(coupon, "CheckoutOrderId") as? String
+        let checkout = openedOrder != nil || field(coupon, "RequiresCheckout") as? Bool == true
+        while !Task.isCancelled && store.session?.accessToken == token {
+            var delay = 2500
+            if !checkoutBusy {
+                do {
+                    let state = try await api.get("/api/JHCTICouponClaim/GetMyCouponScanStatus?couponClaimId=\(id)",
+                        authenticated: true, expectedPrincipal: principal) as? String
+                    try Task.checkCancellation()
+                    guard !checkoutBusy, store.session?.accessToken == token else { continue }
+                    scanStatus = state ?? ""
+                    if scanStatus != "Available" { qrImage = nil }
+                    if checkout && (["Reserved", "Redeemed"].contains(scanStatus) || checkoutOrder != nil || openedOrder != nil) {
+                        let orderId = checkoutOrder?["Id"] as? String ?? openedOrder
+                        let suffix = orderId.flatMap { value in Int64(value).map { "&redemptionId=\($0)" } } ?? ""
+                        let result = try await api.get("/api/JHCTICouponClaim/GetMyCheckout?couponClaimId=\(id)&nativeApp=true\(suffix)",
+                            authenticated: true, expectedPrincipal: principal) as? [String: Any]
+                        try Task.checkCancellation()
+                        if !checkoutBusy, store.session?.accessToken == token, let result, result["CouponClaimId"] as? String == id,
+                           let resultId = result["Id"] as? String, Int64(resultId).map({ $0 > 0 }) == true,
+                           result["OrderReference"] as? String == "HC\(resultId)", orderId == nil || resultId == orderId {
+                            let previous = checkoutOrder?["Status"] as? String
+                            checkoutOrder = result
+                            awaitingCheckoutId = nil
+                            if previous != result["Status"] as? String, result["Status"] as? String != "PendingPayment" {
+                                await loadCoupons(page: 1)
+                            }
+                            if result["Status"] as? String != "PendingPayment" { return }
+                        }
+                    }
+                    if !checkoutBusy && checkoutOrder == nil && (scanStatus == "ScanExpired"
+                        || (scanStatus == "Available" && Date().timeIntervalSince(qrIssuedAt) >= 90)) {
+                        let issued = Date()
+                        let prefix = "data:image/png;base64,"
+                        guard let value = try await api.get("/api/JHCTICouponClaim/GetMyCouponQr?couponClaimId=\(id)",
+                            authenticated: true, expectedPrincipal: principal) as? String,
+                              value.hasPrefix(prefix), let image = Data(base64Encoded: String(value.dropFirst(prefix.count))) else {
+                            throw MobileAPIError.unavailable("消费券二维码回执无效")
+                        }
+                        try Task.checkCancellation()
+                        guard store.session?.accessToken == token else { return }
+                        qrImage = image
+                        qrIssuedAt = issued
+                        scanStatus = "Available"
+                    }
+                    checkoutError = nil
+                } catch is CancellationError { return }
+                catch { delay = 5000; if !Task.isCancelled { checkoutError = error.localizedDescription } }
+            }
+            try? await Task.sleep(for: .milliseconds(delay))
+        }
+    }
+
+    @ViewBuilder private func couponCheckoutContent(_ order: [String: Any]) -> some View {
+        let state = order["Status"] as? String ?? ""
+        let methods = (order["PaymentMethods"] as? [[String: String]] ?? [])
+            .filter { $0["Provider"] != "wechat" || NativeCouponWeChatPayment.isAvailable }
+        Text(display(order["StoreName"]) ?? "现场订单").font(.headline)
+        Text("消费 ¥\(display(order["ActualAmount"]) ?? "—") · 券抵 ¥\(display(order["DiscountAmount"]) ?? "—")")
+        Text("实付 ¥\(couponMoney(order["PayableAmount"]).map { NSDecimalNumber(decimal: $0).doubleValue.formatted(.number.precision(.fractionLength(2))) } ?? "—")")
+            .font(.largeTitle.bold()).foregroundStyle(Brand.primary)
+        if state == "PendingPayment" {
+            if awaitingCheckoutId == order["Id"] as? String || order["PaymentClosePending"] as? Bool == true
+                || order["PaymentPreparationPending"] as? Bool == true {
+                Text("支付结果确认中")
+            } else {
+                ForEach(methods, id: \.self) { method in
+                    if let provider = method["Provider"], let scene = method["Scene"] {
+                        Button(provider == "wechat" ? "微信支付" : "支付宝") {
+                            Task { await submitCouponCheckout(order, provider: provider, scene: scene) }
+                        }.buttonStyle(.borderedProminent).disabled(checkoutBusy
+                            || (nativeBusinessTimestamp(order["PaymentStartDeadline"] ?? order["PaymentExpiresAt"]) ?? .distantPast) <= Date())
+                    }
+                }
+                if methods.isEmpty { Text("当前 App 暂无可用支付方式") }
+            }
+            Button("取消订单", role: .destructive) { Task { await submitCouponCheckout(order) } }
+                .disabled(checkoutBusy || awaitingCheckoutId != nil || order["PaymentClosePending"] as? Bool == true)
+        } else {
+            Text(["Redeemed": "已支付，消费券已核销", "Closed": "订单已关闭", "Reversed": "已退款"][state] ?? state)
+        }
+    }
+
+    @MainActor private func submitCouponCheckout(_ order: [String: Any], provider: String? = nil, scene: String? = nil) async {
+        guard !checkoutBusy, let id = order["Id"] as? String, let claimId = order["CouponClaimId"] as? String,
+              let token = store.session?.accessToken else { return }
+        checkoutBusy = true
+        checkoutError = nil
+        defer { checkoutBusy = false }
         do {
-            guard let value = try await MobileAPI(store: store).get("/api/JHCTICouponClaim/GetMyCouponQr?couponClaimId=\(id)", authenticated: true) as? String,
-                  value.hasPrefix("data:image/png;base64,"),
-                  let image = Data(base64Encoded: String(value.dropFirst("data:image/png;base64,".count))),
-                  store.session?.accessToken == token else { throw MobileAPIError.unavailable("消费券二维码回执无效") }
-            qrTitle = "平台消费券 · \(display(field(coupon, "CampaignName")) ?? "未命名券")"
-            qrCoupon = coupon
-            qrImage = image
-        } catch { qrErrorID = id; self.error = error.localizedDescription }
+            let api = MobileAPI(store: store)
+            let action = provider == nil ? "CloseMyCheckout" : "PayMyCheckout"
+            var body = ["RedemptionId": id]
+            if let provider, let scene { body["Provider"] = provider; body["Scene"] = scene }
+            guard let result = try await api.postJSON("/api/JHCTICouponClaim/\(action)", body: body,
+                authenticated: true, expectedPrincipal: api.nativeTourismPrincipal(token), requireExplicitResponse: true) as? [String: Any],
+                store.session?.accessToken == token, result["Id"] as? String == id, result["CouponClaimId"] as? String == claimId,
+                result["OrderReference"] as? String == "HC\(id)",
+                couponMoney(result["PayableAmount"]) == couponMoney(order["PayableAmount"]) else {
+                throw MobileAPIError.unavailable("现场订单回执待确认")
+            }
+            if result["Status"] as? String != "PendingPayment" { checkoutOrder = result; await loadCoupons(page: 1); return }
+            guard let provider else { return }
+            guard scenePhase == .active, result["PaymentEntryOpen"] as? Bool == true,
+                  result["PaymentProvider"] as? String == provider, result["PaymentScene"] as? String == scene,
+                  let expiry = nativeBusinessTimestamp(result["PaymentExpiresAt"]), expiry > Date(),
+                  let payload = result["ClientPayload"] as? [String: String] else {
+                throw MobileAPIError.unavailable("支付凭据待确认，请查询原订单")
+            }
+            if provider == "alipay", let raw = payload["approvalUrl"], let url = URL(string: raw),
+               url.scheme == "https", url.host != nil, url.user == nil, url.password == nil {
+                awaitingCheckoutId = id
+                openURL(url)
+            } else if provider == "wechat" {
+                try NativeCouponWeChatPayment.open(payload)
+                awaitingCheckoutId = id
+            } else {
+                throw MobileAPIError.unavailable("支付跳转地址无效，请查询原订单")
+            }
+        } catch { checkoutError = error.localizedDescription }
     }
 
     private func display(_ value: Any?) -> String? {

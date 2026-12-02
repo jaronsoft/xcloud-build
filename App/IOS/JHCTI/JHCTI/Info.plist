@@ -34,6 +34,23 @@
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>JHCTIAPIBaseURL</key>
     <string>$(JHCTI_API_BASE_URL)</string>
+    <key>JHCTIWeChatAppId</key>
+    <string>$(JHCTI_WECHAT_APP_ID)</string>
+    <key>JHCTIWeChatUniversalLink</key>
+    <string>$(JHCTI_WECHAT_UNIVERSAL_LINK)</string>
+    <key>LSApplicationQueriesSchemes</key>
+    <array>
+        <string>weixin</string>
+        <string>weixinULAPI</string>
+        <string>weixinURLParamsAPI</string>
+    </array>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLSchemes</key>
+            <array><string>$(JHCTI_WECHAT_APP_ID)</string></array>
+        </dict>
+    </array>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>
