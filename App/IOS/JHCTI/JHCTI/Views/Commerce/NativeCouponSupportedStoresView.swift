@@ -208,14 +208,27 @@ struct NativeCouponSupportedStoresView: View {
             let parsed = try SupportedCouponStoresResponse.parse(response, requestedID: campaignID, requestedPage: page)
             guard !Task.isCancelled else { return }
             if page > 1, let current = result, current.campaignID == parsed.campaignID {
-                var seen = Set<String>()
-                let stores = (current.stores + parsed.stores).filter { seen.insert($0.id).inserted }
+                let seen = Set(current.stores.map(\.id))
+                let stores = current.stores + parsed.stores
+                if current.page + 1 != parsed.page || current.total != parsed.total
+                    || parsed.stores.contains(where: { seen.contains($0.id) })
+                    || stores.count != min(parsed.page * SupportedCouponStoresResponse.pageSize, parsed.total) {
+                    result = nil
+                    requestedPage = 1
+                    return
+                }
                 result = SupportedCouponStoresPage(campaigns: parsed.campaigns, campaignID: parsed.campaignID,
                                                    stores: stores, page: parsed.page, total: parsed.total)
+            } else if page > 1, parsed.page > 1 {
+                result = nil
+                requestedPage = 1
             } else { result = parsed }
             resultRequestID = campaignID
         } catch SupportedCouponStoresError.pageOutOfRange {
-            if !Task.isCancelled { requestedPage = 1 }
+            if !Task.isCancelled {
+                result = nil
+                requestedPage = 1
+            }
         } catch {
             guard !Task.isCancelled else { return }
             if (error as? MobileAPIError)?.httpStatusCode == 403 {

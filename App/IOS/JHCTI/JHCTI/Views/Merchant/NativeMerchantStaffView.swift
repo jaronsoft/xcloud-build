@@ -124,9 +124,9 @@ struct MerchantStaffView: View {
                     }
                 }
             } else {
-                TextField("输入姓名或账号关键词", text: $keyword)
-                    .textFieldStyle(.roundedBorder).textInputAutocapitalization(.never)
-                    .disabled(saving).onSubmit { Task { await searchCandidates() } }
+                TextField("输入完整手机号", text: $keyword)
+                    .textFieldStyle(.roundedBorder).keyboardType(.phonePad)
+                    .disabled(saving || searching).onChange(of: keyword) { _, _ in candidates = [] }
                 Button(searching ? "搜索中…" : "搜索可授权账号") { Task { await searchCandidates() } }
                     .buttonStyle(.bordered).disabled(searching || saving || writeOutcomeUnknown || keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 ForEach(candidates.indices, id: \.self) { index in
@@ -261,7 +261,9 @@ struct MerchantStaffView: View {
         guard !searching, let token = store.session?.accessToken,
               let principal, nativeTourismPrincipalFromToken(token) == principal else { return }
         let term = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty, term.count <= 80 else { error = "请输入不超过 80 个字符的姓名或账号关键词。"; return }
+        guard term.range(of: "^1[3-9][0-9]{9}$", options: .regularExpression) != nil else {
+            error = "请输入完整的大陆手机号。"; return
+        }
         searching = true; error = nil; candidates = []
         do {
             let result = try await MobileAPI(store: store).post("/api/JHCTIMerchant/SearchStaffCandidates", body: [

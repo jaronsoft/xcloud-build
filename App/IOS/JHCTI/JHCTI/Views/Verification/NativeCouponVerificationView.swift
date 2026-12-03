@@ -22,6 +22,14 @@ struct NativeCouponVerificationView: View {
     @FocusState private var focusedAmount: AmountField?
     @ObservedObject var store: SessionStore
     @State private var merchants: [[String: Any]] = []
+    @State private var merchantSearch = ""
+    @State private var merchantQuery = ""
+    @State private var merchantPage = 0
+    @State private var merchantTotal = 0
+    @State private var merchantMoreLoading = false
+    @State private var merchantMoreError: String?
+    @State private var merchantPageTask: Task<Void, Never>?
+    @State private var merchantListSequence = 0
     @State private var stores: [[String: Any]] = []
     @State private var selectedMerchantId = ""
     @State private var selectedStoreId = ""
@@ -103,6 +111,16 @@ struct NativeCouponVerificationView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     GroupBox("授权商户与门店") {
                         VStack(alignment: .leading, spacing: 9) {
+                            HStack {
+                                TextField("商户名称或编码", text: $merchantSearch)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .submitLabel(.search)
+                                    .onSubmit { startMerchantSearch() }
+                                Button("查询") { startMerchantSearch() }
+                                    .disabled(loading || previewing || confirming)
+                            }
+                            .textFieldStyle(.roundedBorder)
                             if loading && merchants.isEmpty { ProgressView("正在读取授权…") }
                             if merchants.isEmpty && !loading {
                                 Text(error ?? (featureOpen ? "当前账号没有消费券核销商户授权。" : "平台消费券核销功能暂未开放。"))
@@ -130,6 +148,13 @@ struct NativeCouponVerificationView: View {
                                     .disabled(loading || previewing || confirming)
                                 }
                             }
+                            if merchantPage * 50 < merchantTotal {
+                                Button(merchantMoreLoading ? "正在加载商户…" : "加载更多商户（\(merchants.count)/\(merchantTotal)）") {
+                                    merchantPageTask = Task { await loadMoreMerchants() }
+                                }
+                                .disabled(loading || merchantMoreLoading || previewing || confirming)
+                            }
+                            if let merchantMoreError { Text(merchantMoreError).font(.footnote).foregroundStyle(.red) }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if !featureOpen && !merchants.isEmpty {
@@ -326,11 +351,14 @@ struct NativeCouponVerificationView: View {
                 resetManualRecovery()
                 previewReadTask?.cancel(); previewReadTask = nil
                 merchantReadTask?.cancel(); merchantReadTask = nil
+                merchantPageTask?.cancel(); merchantPageTask = nil; merchantListSequence += 1
                 recordReadTask?.cancel(); recordReadTask = nil
                 receiptRequestSequence += 1; receiptImage = nil; receiptLoadingId = nil; receiptError = nil
                 merchantRequestSequence += 1
                 recordRequestSequence += 1; previewRequestSequence += 1
                 merchants = []; stores = []; records = []; preview = nil; selectedMerchantId = ""; selectedStoreId = ""
+                merchantSearch = ""; merchantQuery = ""; merchantPage = 0; merchantTotal = 0
+                merchantMoreLoading = false; merchantMoreError = nil
                 code = ""; orderReference = ""; actualAmount = ""; eligibleAmount = ""; actualProductIds = []; error = nil
                 clearReceiptDraft()
                 resetRequestKey()
@@ -344,6 +372,7 @@ struct NativeCouponVerificationView: View {
                 confirmSequence += 1; confirming = false; confirmDialog = false
                 previewReadTask?.cancel(); previewReadTask = nil
                 merchantReadTask?.cancel(); merchantReadTask = nil
+                merchantPageTask?.cancel(); merchantPageTask = nil; merchantListSequence += 1
                 recordReadTask?.cancel(); recordReadTask = nil
                 receiptRequestSequence += 1; receiptImage = nil; receiptLoadingId = nil
                 merchantRequestSequence += 1
@@ -733,35 +762,103 @@ struct NativeCouponVerificationView: View {
         }
     }
 
-    @MainActor private func loadData() async {
+    @MainActor private func startMerchantSearch() {
+        guard !loading, !previewing, !confirming else { return }
+        let keyword = String(merchantSearch.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
+        Task { await loadData(keyword: keyword) }
+    }
+
+    private func encodedMerchantQuery(_ keyword: String) -> String {
+        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+?#"))
+        return keyword.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+    }
+
+    private func readMerchantPage(_ value: [String: Any], page: Int, existing: [[String: Any]] = []) throws
+        -> (rows: [[String: Any]], total: Int) {
+        guard let rows = (value["data"] ?? value["Data"]) as? [[String: Any]],
+              let total = (value["dataCount"] ?? value["DataCount"]) as? Int,
+              let returnedPage = (value["page"] ?? value["Page"]) as? Int,
+              let returnedSize = (value["pageSize"] ?? value["PageSize"]) as? Int,
+              total >= 0, returnedPage == page, returnedSize == 50,
+              rows.count == max(0, min(50, total - (page - 1) * 50)) else {
+            throw MobileAPIError.unavailable("核销商户分页回执无效，请刷新重试。")
+        }
+        var known = Set(existing.compactMap { $0["Id"] as? String })
+        for row in rows {
+            guard validId(row["Id"]), let id = row["Id"] as? String,
+                  let name = row["Name"] as? String, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  known.insert(id).inserted else {
+                throw MobileAPIError.unavailable("核销商户信息不完整或重复，请刷新重试。")
+            }
+        }
+        return (rows, total)
+    }
+
+    @MainActor private func loadData(keyword: String = "") async {
+        let previousMerchantId = selectedMerchantId
+        merchantListSequence += 1
+        let sequence = merchantListSequence
+        merchantPageTask?.cancel(); merchantPageTask = nil
+        merchantMoreLoading = false; merchantMoreError = nil
+        merchantSearch = keyword; merchantQuery = ""; merchantPage = 0; merchantTotal = 0
         merchantReadTask?.cancel(); merchantReadTask = nil
         recordReadTask?.cancel(); recordReadTask = nil
         merchantRequestSequence += 1; recordRequestSequence += 1
+        merchants = []; stores = []; records = []; recordPage = 1; recordTotal = 0
+        selectedMerchantId = ""; selectedStoreId = ""
+        clearPreview(); clearReceiptDraft()
         guard let expectedPrincipal = principal else {
             loading = false; error = "请使用已获授权的文旅工作人员账号登录。"; return
         }
         loading = true; error = nil; featureOpen = false
         do {
             let status = try? await MobileAPI(store: store).get("/api/JHCTIFeatureAccess/GetPublicStatus?featureId=F-OPS-012") as? [String: Any]
-            guard !Task.isCancelled, principal == expectedPrincipal else { return }
+            guard !Task.isCancelled, merchantListSequence == sequence, principal == expectedPrincipal else { return }
             featureOpen = status?["IsEnabled"] as? Bool == true
             if !featureOpen { clearPreview(); code = "" }
-            guard let page = try await MobileAPI(store: store).get("/api/JHCTICouponClaim/GetRedemptionMerchantOptions?page=1&pageSize=100",
+            let query = encodedMerchantQuery(keyword)
+            guard let page = try await MobileAPI(store: store).get("/api/JHCTICouponClaim/GetRedemptionMerchantOptions?page=1&pageSize=50&keyword=\(query)",
                       authenticated: true, expectedPrincipal: expectedPrincipal) as? [String: Any],
-                  let rows = (page["data"] ?? page["Data"]) as? [[String: Any]],
-                  principal == expectedPrincipal else { throw MobileAPIError.unavailable("核销商户回执无效，请重试。") }
-            guard rows.allSatisfy({ validId($0["Id"]) && (($0["Name"] as? String)?.isEmpty == false) }) else {
-                throw MobileAPIError.unavailable("核销商户信息不完整，请刷新重试。")
+                  merchantListSequence == sequence, principal == expectedPrincipal else {
+                throw MobileAPIError.unavailable("核销商户回执无效，请重试。")
             }
+            let (rows, total) = try readMerchantPage(page, page: 1)
+            merchantQuery = keyword; merchantPage = 1; merchantTotal = total
             merchants = rows
-            let selected = rows.first { $0["Id"] as? String == selectedMerchantId } ?? rows.first
+            let selected = rows.first { $0["Id"] as? String == previousMerchantId } ?? rows.first
             if let selected { await selectMerchant(selected) }
-            else { clearReceiptDraft(); stores = []; records = []; error = "当前账号没有可读取或核销的平台消费券商户授权。" }
+            else { error = keyword.isEmpty ? "当前账号没有可读取或核销的平台消费券商户授权。" : "没有找到有核销授权的商户。" }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, merchantListSequence == sequence else { return }
             if principal == expectedPrincipal { self.error = error.localizedDescription }
         }
-        if principal == expectedPrincipal { loading = false }
+        if merchantListSequence == sequence, principal == expectedPrincipal { loading = false }
+    }
+
+    @MainActor private func loadMoreMerchants() async {
+        guard !loading, !merchantMoreLoading, merchantPage > 0, merchantPage * 50 < merchantTotal,
+              let expectedPrincipal = principal else { return }
+        let sequence = merchantListSequence
+        let nextPage = merchantPage + 1
+        merchantMoreLoading = true; merchantMoreError = nil
+        do {
+            let query = encodedMerchantQuery(merchantQuery)
+            guard let value = try await MobileAPI(store: store).get("/api/JHCTICouponClaim/GetRedemptionMerchantOptions?page=\(nextPage)&pageSize=50&keyword=\(query)",
+                authenticated: true, expectedPrincipal: expectedPrincipal) as? [String: Any] else {
+                throw MobileAPIError.unavailable("核销商户回执无效，请重试。")
+            }
+            guard !Task.isCancelled, merchantListSequence == sequence, principal == expectedPrincipal else { return }
+            let (rows, total) = try readMerchantPage(value, page: nextPage, existing: merchants)
+            guard !rows.isEmpty, total == merchantTotal else {
+                throw MobileAPIError.unavailable("商户授权列表已变化，请重新读取。")
+            }
+            merchants.append(contentsOf: rows); merchantPage = nextPage
+        } catch {
+            if !Task.isCancelled, merchantListSequence == sequence, principal == expectedPrincipal {
+                merchantMoreError = error.localizedDescription
+            }
+        }
+        if merchantListSequence == sequence { merchantMoreLoading = false; merchantPageTask = nil }
     }
 
     @MainActor private func startSelectingMerchant(_ merchant: [String: Any]) {

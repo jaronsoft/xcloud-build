@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct MerchantWorkbenchView: View {
     @Environment(\.dismiss) private var dismiss
@@ -18,12 +19,14 @@ struct MerchantWorkbenchView: View {
     @State private var noticeRequestSequence = 0
     @State private var merchantID = ""
     @State private var pendingMerchantID = ""
+    @State private var copiedDesktopAddressMerchantID: String?
     @State private var confirmingMerchantSwitch = false
     @State private var loading = true
     @State private var contextLoading = false
     @State private var error: String?
     @State private var revision = 0
 
+    private let desktopAddress = "https://m.jiangdu.net"
     private let roleNames = ["MerchantAdmin": "商户管理", "Order": "订单处理",
         "Verifier": "到店核销", "TicketVerifier": "门票核销", "ActivityVerifier": "活动核验员",
         "CouponVerifier": "平台消费券核销", "Product": "商品管理",
@@ -176,6 +179,15 @@ struct MerchantWorkbenchView: View {
                                             Spacer(); Text("›").foregroundStyle(Brand.muted)
                                         }.padding(.vertical, 8)
                                     }.buttonStyle(.plain)
+                                    HStack {
+                                        Text(desktopAddress).font(.caption).foregroundStyle(Brand.muted).textSelection(.enabled)
+                                        Spacer()
+                                        Button(copiedDesktopAddressMerchantID == merchantID ? "已复制电脑端地址" : "复制电脑端地址") {
+                                            UIPasteboard.general.string = desktopAddress
+                                            copiedDesktopAddressMerchantID = merchantID
+                                            UIAccessibility.post(notification: .announcement, argument: "电脑端地址已复制")
+                                        }.font(.caption).buttonStyle(.bordered)
+                                    }.padding(.vertical, 4)
                                 }
                                 if selectedMerchant?["HasScenicReservations"] as? Bool == true && hasRole(["MerchantAdmin", "TicketVerifier"]) {
                                     NavigationLink {
