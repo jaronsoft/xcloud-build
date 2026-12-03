@@ -226,7 +226,7 @@ struct HomeView: View {
     private func openQuickEntryPage(key: String, index: Int) {
         if key == "discover" { onBrowse() }
         else if key == "profile" { onProfile() }
-        else if key == "coupon-center" || (key.isEmpty && index == NativeHomeQuickEntryPresentation.fallbackCouponIndex) { onCouponCenter() }
+        else if key == "coupon-center" { onCouponCenter() }
         else if key == "group-buy" { showPendingFeature("F-FNB-007") }
         else if key == "flash-sale" { showPendingFeature("F-OPS-005") }
         else if ["map", "attractions", "tickets", "tourism-map"].contains(key) || (key.isEmpty && (index == 0 || index == 1)) { onMap() }

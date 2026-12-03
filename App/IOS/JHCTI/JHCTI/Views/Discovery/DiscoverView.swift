@@ -6,6 +6,28 @@ import VisionKit
 private let maximumSearchResults = 20_000
 private let searchContentChangedStatus = 409
 
+private func nativeSearchHistoryWords(_ response: Any) throws -> [String] {
+    guard let rows = response as? [[String: Any]], rows.count <= 20 else {
+        throw MobileAPIError.unavailable("搜索记录回执格式异常，请重试。")
+    }
+    var seen = Set<[UInt16]>()
+    var words: [String] = []
+    for row in rows {
+        let upper = row["Keyword"] as? String
+        let lower = row["keyword"] as? String
+        guard (row["Keyword"] == nil || upper != nil), (row["keyword"] == nil || lower != nil),
+              let raw = upper ?? lower, upper == nil || lower == nil || upper == lower else {
+            throw MobileAPIError.unavailable("搜索记录回执格式异常，请重试。")
+        }
+        let word = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !word.isEmpty, raw.utf16.count <= 80 else {
+            throw MobileAPIError.unavailable("搜索记录回执格式异常，请重试。")
+        }
+        if seen.insert(Array(word.utf16)).inserted { words.append(word) }
+    }
+    return words
+}
+
 private struct SearchHistoryLoadKey: Equatable {
     let principal: String?
     let revision: Int
@@ -535,16 +557,7 @@ struct DiscoverView: View {
             let response = try await MobileAPI(store: store).get("/api/JHCTISearch/GetMyHistory", authenticated: true,
                 expectedPrincipal: principal)
             guard !Task.isCancelled, currentSessionPrincipal == principal, historyRequestSequence == requestID else { return }
-            guard let rows = response as? [[String: Any]] else {
-                throw MobileAPIError.unavailable("搜索记录回执格式异常，请重试。")
-            }
-            var seen = Set<[UInt16]>()
-            searchHistory = rows.compactMap { row in
-                guard let value = row["Keyword"] as? String ?? row["keyword"] as? String else { return nil }
-                let word = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !word.isEmpty, word.utf16.count <= 80, seen.insert(Array(word.utf16)).inserted else { return nil }
-                return word
-            }.prefix(20).map { $0 }
+            searchHistory = try nativeSearchHistoryWords(response)
         } catch is CancellationError { return }
         catch { if !Task.isCancelled && currentSessionPrincipal == principal && historyRequestSequence == requestID { historyError = "搜索记录暂时无法加载。" } }
     }

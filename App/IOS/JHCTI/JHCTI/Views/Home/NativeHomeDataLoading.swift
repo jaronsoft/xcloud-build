@@ -133,7 +133,6 @@ extension HomeView {
             ]
             var visibleFallbackShortcuts: [Int] = []
             if !hasConfiguredQuickEntries {
-                visibleFallbackShortcuts.append(NativeHomeQuickEntryPresentation.fallbackCouponIndex)
                 for (index, featureID) in fallbackShortcutFeatures.enumerated() {
                     if visibleFallbackShortcuts.count == 8 { break }
                     let featureOpen = await api.featureEnabled(featureID, allowStale: allowStale, forceRefresh: forceRefresh)

@@ -166,6 +166,7 @@ func nativeSearchResultPage(_ response: [String: Any], page: Int, pageSize: Int)
     guard firstPageCount.intValue == expectedPageCount else { return nil }
 
     let tokenValues = ["ContinuationToken", "continuationToken"].compactMap { response[$0] }
+    guard page >= expectedPageCount || !tokenValues.isEmpty else { return nil }
     var continuationToken: String?
     if let value = tokenValues.first {
         guard let token = value as? String, token.utf8.count == 64,

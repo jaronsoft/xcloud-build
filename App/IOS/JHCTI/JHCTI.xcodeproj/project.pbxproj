@@ -59,6 +59,7 @@
         B64E00000000000000000001 /* NativeTradeCheckoutView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B64E00000000000000000002 /* NativeTradeCheckoutView.swift */; };
         B6E600000000000000000001 /* NativeTradeCheckoutActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6E600000000000000000002 /* NativeTradeCheckoutActions.swift */; };
         B64F00000000000000000001 /* NativeCouponsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B64F00000000000000000002 /* NativeCouponsView.swift */; };
+        B6EA00000000000000000001 /* NativeCouponSupportedStoresView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6EA00000000000000000002 /* NativeCouponSupportedStoresView.swift */; };
         B65000000000000000000001 /* TravelRouteDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B65000000000000000000002 /* TravelRouteDetailView.swift */; };
         B65200000000000000000001 /* NativeVerificationViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B65200000000000000000002 /* NativeVerificationViews.swift */; };
         B65300000000000000000001 /* NativeMerchantFinancialReportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B65300000000000000000002 /* NativeMerchantFinancialReportView.swift */; };
@@ -225,6 +226,7 @@
         B64E00000000000000000002 /* NativeTradeCheckoutView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTradeCheckoutView.swift; sourceTree = "<group>"; };
         B6E600000000000000000002 /* NativeTradeCheckoutActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTradeCheckoutActions.swift; sourceTree = "<group>"; };
         B64F00000000000000000002 /* NativeCouponsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCouponsView.swift; sourceTree = "<group>"; };
+        B6EA00000000000000000002 /* NativeCouponSupportedStoresView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCouponSupportedStoresView.swift; sourceTree = "<group>"; };
         B65000000000000000000002 /* TravelRouteDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TravelRouteDetailView.swift; sourceTree = "<group>"; };
         B65200000000000000000002 /* NativeVerificationViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeVerificationViews.swift; sourceTree = "<group>"; };
         B65300000000000000000002 /* NativeMerchantFinancialReportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMerchantFinancialReportView.swift; sourceTree = "<group>"; };
@@ -527,6 +529,7 @@
 			children = (
 				B65400000000000000000002 /* NativeCartViews.swift */,
 				B64F00000000000000000002 /* NativeCouponsView.swift */,
+                B6EA00000000000000000002 /* NativeCouponSupportedStoresView.swift */,
 				B6E600000000000000000002 /* NativeTradeCheckoutActions.swift */,
 				B64E00000000000000000002 /* NativeTradeCheckoutView.swift */,
 				B64600000000000000000002 /* NativeCommerceOrdersView.swift */,
@@ -934,6 +937,7 @@
 				B64E00000000000000000001 /* NativeTradeCheckoutView.swift in Sources */,
 				B6E600000000000000000001 /* NativeTradeCheckoutActions.swift in Sources */,
 				B64F00000000000000000001 /* NativeCouponsView.swift in Sources */,
+                B6EA00000000000000000001 /* NativeCouponSupportedStoresView.swift in Sources */,
 				B65000000000000000000001 /* TravelRouteDetailView.swift in Sources */,
 				B65200000000000000000001 /* NativeVerificationViews.swift in Sources */,
 				B66E00000000000000000001 /* NativeFeaturePendingView.swift in Sources */,

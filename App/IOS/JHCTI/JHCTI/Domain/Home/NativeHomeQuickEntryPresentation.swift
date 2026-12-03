@@ -1,11 +1,11 @@
 import Foundation
 
 enum NativeHomeQuickEntryPresentation {
-    static let fallbackCouponIndex = 8
+    private static let couponIconIndex = 8
 
     private static let defaultTitles = [
         "景区门票", "文旅地图", "特色美食", "酒店民宿",
-        "促销活动", "非遗文化", "旅游攻略", "旅游线路", "抢消费券"
+        "促销活动", "非遗文化", "旅游攻略", "旅游线路"
     ]
 
     private static let internalPageTitles = [
@@ -41,7 +41,7 @@ enum NativeHomeQuickEntryPresentation {
         "routes": 7, "travel-routes": 7, "dining": 2,
         "restaurants": 2, "food": 2, "guide": 6,
         "articles": 6, "intangible-heritage": 5,
-        "group-buy": 4, "flash-sale": 4, "coupon-center": fallbackCouponIndex
+        "group-buy": 4, "flash-sale": 4, "coupon-center": couponIconIndex
     ]
 
     private static let targetIconIndexes = [
@@ -54,7 +54,7 @@ enum NativeHomeQuickEntryPresentation {
         "/products": 0, "/shop": 0, "/hotels": 3, "/routes": 7,
         "/travel-routes": 7, "/dining": 2, "/restaurants": 2, "/food": 2,
         "/articles": 6, "/guide": 6, "/intangible-heritage": 5,
-        "/group-buy": 4, "/flash-sale": 4, "/coupon-center": fallbackCouponIndex
+        "/group-buy": 4, "/flash-sale": 4, "/coupon-center": couponIconIndex
     ]
 
     static func fallbackTitle(for entry: [String: Any]?, index: Int) -> String {
@@ -81,8 +81,8 @@ enum NativeHomeQuickEntryPresentation {
     static func iconAsset(for index: Int) -> String {
         switch index {
         case 4: return "QuickActivity"
-        case fallbackCouponIndex: return "QuickCoupon"
-        default: return "Quick\(index % fallbackCouponIndex)"
+        case couponIconIndex: return "QuickCoupon"
+        default: return "Quick\(index % defaultTitles.count)"
         }
     }
 

@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct NativeIdentityConsentView: View {
-    private let revokeExplanation = "撤回后，办理新的实名购票和实名消费券业务需重新授权。已登记的实名资料仍加密保留，历史订单按原规则处理。"
+    private let revokeExplanation = "撤回后，实名购票和领取实名消费券需要重新授权。加密保存的实名资料和已有订单记录会保留。"
 
     @ObservedObject var store: SessionStore
     @Environment(\.dismiss) private var dismiss
@@ -12,11 +12,11 @@ struct NativeIdentityConsentView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var notice: String?
-    @State private var confirmRevoke = false
-    @State private var revokeConfirmationPrincipal: String?
+    @State private var revokeConfirmation: (principal: String, version: Int64)?
     @State private var realName = ""
     @State private var identityNumber = ""
     @State private var identityConsent = false
+    @State private var correctingName = false
     @State private var operation = 0
     @State private var readTask: Task<Void, Never>?
     @State private var readTaskGeneration = 0
@@ -36,10 +36,17 @@ struct NativeIdentityConsentView: View {
     private var version: Int64 {
         nativeTicketIdentityVersion(profile) ?? -1
     }
-    private var canFillIdentity: Bool {
+    private var canEnterIdentity: Bool {
         profile?["IsPhoneVerified"] as? Bool == true
             && profile?["IsIdentityDataReadable"] as? Bool == true
-            && !nativeTicketIdentityBookingEligible(profile)
+    }
+    private var canCorrectName: Bool { canEnterIdentity && profile?["HasProfile"] as? Bool == true }
+    private var canFillIdentity: Bool {
+        canEnterIdentity && (correctingName || !nativeTicketIdentityBookingEligible(profile))
+    }
+    private var showRevokeConfirmation: Bool {
+        guard let revokeConfirmation else { return false }
+        return revokeConfirmation.principal == principal && revokeConfirmation.version == version
     }
 
     var body: some View {
@@ -48,10 +55,10 @@ struct NativeIdentityConsentView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let profile, profileOwner == principal {
                         identityStatusCard(profile)
+                        if hasConsent || canCorrectName { identityActions }
                         if canFillIdentity {
                             identityForm(hasProfile: profile["HasProfile"] as? Bool == true)
                         }
-                        if hasConsent { revokeCard }
                     } else if busy {
                         ProgressView("正在提交…")
                     } else if let error {
@@ -82,19 +89,6 @@ struct NativeIdentityConsentView: View {
             .navigationTitle("实名资料")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } } }
-            .alert("撤回授权？", isPresented: Binding(
-                get: { confirmRevoke && revokeConfirmationPrincipal == principal },
-                set: { confirmRevoke = $0 })) {
-                Button("确认撤回", role: .destructive) {
-                    let expectedPrincipal = revokeConfirmationPrincipal
-                    confirmRevoke = false
-                    revokeConfirmationPrincipal = nil
-                    startRevoke(expectedPrincipal: expectedPrincipal)
-                }
-                Button("暂不撤回", role: .cancel) { revokeConfirmationPrincipal = nil }
-            } message: {
-                Text(revokeExplanation)
-            }
             .onAppear {
                 pageVisible = true
                 startLoad()
@@ -111,6 +105,11 @@ struct NativeIdentityConsentView: View {
                 if phase == .active { startLoad() }
                 else { invalidate() }
             }
+        }
+        .disabled(showRevokeConfirmation)
+        .accessibilityHidden(showRevokeConfirmation)
+        .overlay {
+            if showRevokeConfirmation { revokeDialog }
         }
     }
 
@@ -162,53 +161,111 @@ struct NativeIdentityConsentView: View {
                 Text("请先使用绑定手机号通过短信验证码登录，再填写实名资料。")
                     .foregroundStyle(Brand.muted)
             }
+            if canCorrectName {
+                Text("姓名填错可自助更正。如需更正身份证号码，请联系客服。")
+                    .foregroundStyle(Brand.muted)
+            }
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
         .background(.white, in: RoundedRectangle(cornerRadius: 14))
     }
 
-    private var revokeCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("授权管理").fontWeight(.semibold).accessibilityAddTraits(.isHeader)
-            Text(revokeExplanation)
-                .font(.system(size: NativeTypography.configuredSize(13)))
-                .foregroundStyle(Brand.muted)
-            Button(role: .destructive) {
-                guard let principal else { return }
-                revokeConfirmationPrincipal = principal
-                confirmRevoke = true
-            } label: {
-                Text("撤回授权")
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+    private var identityActions: some View {
+        HStack(spacing: 16) {
+            if hasConsent {
+                Button(role: .destructive) {
+                    guard let principal else { return }
+                    revokeConfirmation = (principal, version)
+                } label: {
+                    Text("撤回实名资料授权").frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .foregroundStyle(.red)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.red)
-            .disabled(busy || loading)
+            if canCorrectName {
+                Button {
+                    let nextMode = !correctingName
+                    if !nextMode { identityNumber = "" }
+                    realName = ""; identityConsent = false; error = nil; notice = nil
+                    correctingName = nextMode
+                } label: {
+                    Text(correctingName ? "取消更正资料" : "更正资料").frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .foregroundStyle(Brand.primary)
+            }
         }
+        .font(.system(size: NativeTypography.configuredSize(15)))
+        .buttonStyle(.plain)
+        .disabled(busy || loading)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 4)
+        .padding(.horizontal, 16)
         .background(.white, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var revokeDialog: some View {
+        ZStack {
+            Color.black.opacity(0.48).ignoresSafeArea()
+                .onTapGesture { revokeConfirmation = nil }
+                .accessibilityHidden(true)
+            ViewThatFits(in: .vertical) {
+                revokeDialogContent
+                ScrollView { revokeDialogContent }
+            }
+            .frame(maxWidth: 360)
+            .background(.white, in: RoundedRectangle(cornerRadius: 18))
+            .padding(24)
+            .accessibilityElement(children: .contain)
+        }
+        .accessibilityAction(.escape) { revokeConfirmation = nil }
+    }
+
+    private var revokeDialogContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("撤回实名资料授权")
+                .font(.system(size: NativeTypography.configuredSize(17), weight: .semibold))
+                .foregroundStyle(Brand.ink)
+                .accessibilityAddTraits(.isHeader)
+            Text(revokeExplanation)
+                .font(.system(size: NativeTypography.configuredSize(15)))
+                .foregroundStyle(Brand.muted)
+            HStack {
+                Button("取消") { revokeConfirmation = nil }
+                    .tint(Brand.ink)
+                    .frame(maxWidth: .infinity)
+                Button("确认撤回", role: .destructive) {
+                    guard let confirmation = revokeConfirmation else { return }
+                    revokeConfirmation = nil
+                    startRevoke(expectedPrincipal: confirmation.principal, expectedVersion: confirmation.version)
+                }
+                .tint(.red)
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .font(.system(size: NativeTypography.configuredSize(15)))
+        }
+        .padding(20)
     }
 
     private func identityForm(hasProfile: Bool) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(hasProfile ? "重新授权请填写原登记资料。" : "请按本人身份证填写。")
-                .foregroundStyle(Brand.muted)
-            identityField("姓名") {
-                TextField("姓名", text: $realName, prompt: Text("本人真实姓名").foregroundStyle(Brand.muted))
+            let nameLabel = correctingName ? "更正后的真实姓名" : hasProfile ? "原登记的姓名" : "本人真实姓名"
+            let numberLabel = hasProfile ? "原登记的身份证号码" : "18 位居民身份证号码"
+            identityField(nameLabel) {
+                TextField(nameLabel, text: $realName, prompt: Text(nameLabel).foregroundStyle(Brand.muted))
                     .textContentType(.name).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
+                    .onChange(of: realName) { _, _ in error = nil }
             }
-            identityField("身份证号") {
-                TextField("身份证号", text: $identityNumber, prompt: Text("18 位居民身份证号码").foregroundStyle(Brand.muted))
+            identityField(numberLabel) {
+                TextField(numberLabel, text: $identityNumber, prompt: Text(numberLabel).foregroundStyle(Brand.muted))
                     .keyboardType(.asciiCapable).textInputAutocapitalization(.characters).autocorrectionDisabled().privacySensitive()
+                    .onChange(of: identityNumber) { _, _ in error = nil }
             }
             Divider().overlay(Brand.border)
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("同意实名资料授权", isOn: $identityConsent)
                     .fontWeight(.semibold)
                     .tint(Brand.primary)
-                Text("姓名和身份证号将加密保存，用于实名购票、入园核验和实名消费券资格校验。可在此撤回授权，历史订单资料按原规则保留。")
+                Text("姓名和身份证号将加密保存，用于实名购票、入园核验和实名消费券资格校验。页面脱敏展示。")
                     .font(.system(size: NativeTypography.configuredSize(13)))
                     .foregroundStyle(Brand.muted)
                     .lineSpacing(3)
@@ -217,13 +274,13 @@ struct NativeIdentityConsentView: View {
             Button {
                 startSaveProfile()
             } label: {
-                Text("保存并授权").fontWeight(.semibold)
+                Text(correctingName ? "确认更正并授权" : hasProfile ? "重新授权" : "保存并授权").fontWeight(.semibold)
                     .frame(maxWidth: .infinity, minHeight: 36)
             }
             .buttonStyle(.borderedProminent)
             .tint(Brand.primary)
             .disabled(busy || loading || !identityConsent)
-            Text("现场核验时，请本人出示实体身份证。登记后如需更正，请联系客服。")
+            Text("现场核验时，请本人出示实体身份证。")
                 .font(.system(size: NativeTypography.configuredSize(13)))
                 .foregroundStyle(Brand.muted)
                 .lineSpacing(3)
@@ -257,14 +314,14 @@ struct NativeIdentityConsentView: View {
     }
 
     private func clearEditor() {
-        realName = ""; identityNumber = ""; identityConsent = false
+        realName = ""; identityNumber = ""; identityConsent = false; correctingName = false
     }
 
     @MainActor private func invalidate() {
         cancelReadTask()
         cancelWriteTask()
         operation += 1; clearEditor(); profile = nil; profileOwner = nil
-        confirmRevoke = false; revokeConfirmationPrincipal = nil; loading = false; busy = false
+        revokeConfirmation = nil; loading = false; busy = false
         error = nil; notice = nil
     }
 
@@ -300,11 +357,11 @@ struct NativeIdentityConsentView: View {
         }
     }
 
-    @MainActor private func startRevoke(expectedPrincipal: String?) {
+    @MainActor private func startRevoke(expectedPrincipal: String, expectedVersion: Int64) {
         guard writeTask == nil else { return }
         let generation = writeTaskGeneration
         writeTask = Task {
-            await revoke(expectedPrincipal: expectedPrincipal)
+            await revoke(expectedPrincipal: expectedPrincipal, expectedVersion: expectedVersion)
             if writeTaskGeneration == generation { writeTask = nil }
         }
     }
@@ -315,6 +372,7 @@ struct NativeIdentityConsentView: View {
 
     @MainActor private func load() async {
         operation += 1; let requestedOperation = operation; clearEditor()
+        revokeConfirmation = nil
         profile = nil; profileOwner = nil; error = nil; notice = nil; busy = false; loading = false
         guard let token = store.session?.accessToken, let requestedPrincipal = nativeTourismPrincipal(token) else {
             error = "请先登录文旅账号。"; return
@@ -336,17 +394,19 @@ struct NativeIdentityConsentView: View {
 
     @MainActor private func saveProfile() async {
         guard !busy, !loading, pageVisible, scenePhase == .active, nativeTicketIdentityProfileValid(profile),
-              canFillIdentity, version >= 0, let requestedPrincipal = principal,
+              canFillIdentity, version >= 0, let previousProfile = profile, let requestedPrincipal = principal,
               profileOwner == requestedPrincipal else { return }
         if let message = nativeTicketIdentityInputError(name: realName, number: identityNumber, consent: identityConsent) {
             error = message; return
         }
         let previousVersion = version
+        let isCorrection = correctingName
+        let hasProfile = previousProfile["HasProfile"] as? Bool == true
         let body: [String: Any] = ["RealName": realName.trimmingCharacters(in: .whitespacesAndNewlines),
             "IdentityNumber": identityNumber.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
-            "IdentityConsent": true, "Version": previousVersion]
+            "IdentityConsent": true, "CorrectRealName": isCorrection, "Version": previousVersion]
         operation += 1; let requestedOperation = operation
-        busy = true; error = nil; notice = nil; clearEditor(); profile = nil; profileOwner = nil
+        busy = true; error = nil; notice = nil; profile = nil; profileOwner = nil
         defer { if isCurrent(requestedOperation, principal: requestedPrincipal) { busy = false } }
         do {
             let result = try await MobileAPI(store: store).post("/api/JHCTITourismAuth/SaveMyTicketIdentityProfile",
@@ -355,9 +415,16 @@ struct NativeIdentityConsentView: View {
             guard nativeTicketIdentitySaveReceiptValid(result, previousVersion: previousVersion) else {
                 throw MobileAPIError.unavailable("实名资料保存回执异常")
             }
-            profile = result; profileOwner = requestedPrincipal
+            clearEditor(); profile = result; profileOwner = requestedPrincipal
+            notice = isCorrection ? "姓名已更正并授权。" : hasProfile ? "重新授权成功。" : "实名资料已保存并授权。"
         } catch {
             if isCurrent(requestedOperation, principal: requestedPrincipal) {
+                // 资料不匹配时服务端未写入，恢复原状态供用户就地修正输入。
+                if case let MobileAPIError.rejected(422, message, _) = error {
+                    profile = previousProfile; profileOwner = requestedPrincipal; self.error = message
+                    return
+                }
+                clearEditor()
                 if case let MobileAPIError.rejected(statusCode, message, _) = error, [400, 409].contains(statusCode) {
                     self.error = message
                 } else {
@@ -367,8 +434,9 @@ struct NativeIdentityConsentView: View {
         }
     }
 
-    @MainActor private func revoke(expectedPrincipal: String?) async {
-        guard !busy, !loading, pageVisible, scenePhase == .active, hasConsent, version > 0, let token = store.session?.accessToken,
+    @MainActor private func revoke(expectedPrincipal: String, expectedVersion: Int64) async {
+        guard !busy, !loading, pageVisible, scenePhase == .active, hasConsent, version >= 0, version == expectedVersion,
+              let token = store.session?.accessToken,
               let requestedPrincipal = nativeTourismPrincipal(token),
               expectedPrincipal == requestedPrincipal, principal == requestedPrincipal, profileOwner == requestedPrincipal else { return }
         operation += 1; let requestedOperation = operation; let previousVersion = version
