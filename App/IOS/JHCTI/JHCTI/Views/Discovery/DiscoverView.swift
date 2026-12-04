@@ -716,8 +716,7 @@ struct DiscoverView: View {
                 return "\(type.lowercased()):\(id)"
             }
             guard nextKeys.count == parsed.rows.count, Set(nextKeys).count == nextKeys.count,
-                  existingKeys.isDisjoint(with: nextKeys), parsed.total == resultTotal,
-                  (previousToken == nil) == (parsed.continuationToken == nil) else {
+                  existingKeys.isDisjoint(with: nextKeys), parsed.total == resultTotal else {
                 requireSearchRestart()
                 return
             }

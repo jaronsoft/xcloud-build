@@ -85,6 +85,7 @@
         B66600000000000000000001 /* TravelRouteCatalogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B66600000000000000000002 /* TravelRouteCatalogView.swift */; };
         B66700000000000000000001 /* ProductCatalogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B66700000000000000000002 /* ProductCatalogView.swift */; };
         B66800000000000000000001 /* NativeProductDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B66800000000000000000002 /* NativeProductDetailView.swift */; };
+        B6F900000000000000000001 /* NativeMerchantProductCoupons.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6F900000000000000000002 /* NativeMerchantProductCoupons.swift */; };
         B6D500000000000000000001 /* NativePublicProductReviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6D500000000000000000002 /* NativePublicProductReviews.swift */; };
         B67C00000000000000000001 /* NativeProductMediaViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B67C00000000000000000002 /* NativeProductMediaViews.swift */; };
         B66900000000000000000001 /* ArticleDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B66900000000000000000002 /* ArticleDetailView.swift */; };
@@ -252,6 +253,7 @@
         B66600000000000000000002 /* TravelRouteCatalogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TravelRouteCatalogView.swift; sourceTree = "<group>"; };
         B66700000000000000000002 /* ProductCatalogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductCatalogView.swift; sourceTree = "<group>"; };
         B66800000000000000000002 /* NativeProductDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeProductDetailView.swift; sourceTree = "<group>"; };
+        B6F900000000000000000002 /* NativeMerchantProductCoupons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMerchantProductCoupons.swift; sourceTree = "<group>"; };
         B6D500000000000000000002 /* NativePublicProductReviews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePublicProductReviews.swift; sourceTree = "<group>"; };
         B67C00000000000000000002 /* NativeProductMediaViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeProductMediaViews.swift; sourceTree = "<group>"; };
         B6A300000000000000000002 /* ActivityRegistrationCredential.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityRegistrationCredential.swift; sourceTree = "<group>"; };
@@ -542,6 +544,7 @@
 				B6C500000000000000000002 /* NativeTradePaymentView.swift */,
 				B62500000000000000000002 /* NativeProductReviewsView.swift */,
 				B66800000000000000000002 /* NativeProductDetailView.swift */,
+				B6F900000000000000000002 /* NativeMerchantProductCoupons.swift */,
 				B6D500000000000000000002 /* NativePublicProductReviews.swift */,
 				B67C00000000000000000002 /* NativeProductMediaViews.swift */,
 			);
@@ -871,6 +874,7 @@
 				B66600000000000000000001 /* TravelRouteCatalogView.swift in Sources */,
 				B66700000000000000000001 /* ProductCatalogView.swift in Sources */,
 				B66800000000000000000001 /* NativeProductDetailView.swift in Sources */,
+				B6F900000000000000000001 /* NativeMerchantProductCoupons.swift in Sources */,
 				B6D500000000000000000001 /* NativePublicProductReviews.swift in Sources */,
 				B67C00000000000000000001 /* NativeProductMediaViews.swift in Sources */,
 				B66900000000000000000001 /* ArticleDetailView.swift in Sources */,

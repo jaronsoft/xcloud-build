@@ -132,20 +132,21 @@ struct NativeProfileAuthenticationForm: View {
             }
             Button(action: onSubmit) {
                 HStack(spacing: 8) {
+                    Spacer(minLength: 0)
                     if busy { ProgressView().controlSize(.small).tint(.white) }
                     Text(busy ? (recoveryMode ? "正在重置…" : "正在登录…") : recoveryMode ? "重置密码" : smsMode && memberRegistrationEnabled ? "同意协议并登录或注册" : "同意协议并登录")
+                    Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity).frame(minHeight: 48)
+                .foregroundStyle(.white)
+                .background((recoveryMode ? recoveryEnabled : smsMode ? smsEnabled : loginEnabled) && !busy && (recoveryMode || agreementsAccepted) && !phone.isEmpty &&
+                            (recoveryMode ? smsCode.count == 6 && !recoveryPassword.isEmpty && !recoveryPasswordConfirm.isEmpty : smsMode ? smsCode.count == 6 : !password.isEmpty) ? Brand.primary : Brand.muted,
+                            in: RoundedRectangle(cornerRadius: 9))
                 .contentShape(RoundedRectangle(cornerRadius: 9))
             }
             .disabled(!(recoveryMode ? recoveryEnabled : smsMode ? smsEnabled : loginEnabled) || busy || sendingPhoneCode || (!recoveryMode && !agreementsAccepted) || phone.isEmpty ||
                       (recoveryMode ? smsCode.count != 6 || recoveryPassword.isEmpty || recoveryPasswordConfirm.isEmpty : smsMode ? smsCode.count != 6 : password.isEmpty))
             .font(.system(size: NativeTypography.size(14), weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .background((recoveryMode ? recoveryEnabled : smsMode ? smsEnabled : loginEnabled) && !busy && (recoveryMode || agreementsAccepted) && !phone.isEmpty &&
-                        (recoveryMode ? smsCode.count == 6 && !recoveryPassword.isEmpty && !recoveryPasswordConfirm.isEmpty : smsMode ? smsCode.count == 6 : !password.isEmpty) ? Brand.primary : Brand.muted,
-                        in: RoundedRectangle(cornerRadius: 9))
             .buttonStyle(.plain)
             Text(recoveryMode ? "验证码发送响应不会确认手机号是否已注册；密码须为 8 至 128 位，并同时包含英文字母和数字。" : smsMode ? "使用短信验证码登录；新手机号将按平台配置注册。" : "使用已设置密码的文旅账号登录；未设置密码请使用短信验证码。")
                 .font(.system(size: NativeTypography.size(12))).foregroundStyle(Brand.muted)

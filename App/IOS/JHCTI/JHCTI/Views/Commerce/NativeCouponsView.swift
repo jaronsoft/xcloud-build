@@ -1,6 +1,12 @@
 import SwiftUI
 import UIKit
 
+private enum NativeCouponPageError: Error, Equatable {
+    case invalidResponse
+    case pageOutOfRange
+    case changed
+}
+
 struct NativeCouponsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -48,8 +54,6 @@ struct NativeCouponsView: View {
 
     private let pageSize = 20
     private static let receiptInterval: TimeInterval = 120
-    private static let campaignCacheInterval: TimeInterval = 120
-    private static var campaignCache: [String: [Int: (expiresAt: Date, items: [[String: Any]], total: Int)]] = [:]
     @MainActor private static var receiptChecks = [String: (retryAt: Date, cursor: String)]()
     // 原回执查询和领券共用服务端准入队列。
     private let couponClaimTimeout: TimeInterval = 45
@@ -660,12 +664,6 @@ struct NativeCouponsView: View {
         if target == 1 { campaignOwner = nil; campaigns = []; campaignTotal = 0 }
         else { loadingMore = true }
         defer { if sequence == requestSequence { loading = false; loadingMore = false } }
-        if let cached = Self.campaignCache[cacheOwner]?[target], cached.expiresAt > .now {
-            campaigns = target == 1 ? cached.items : campaigns + cached.items
-            campaignOwner = cacheOwner
-            campaignPage = target; campaignTotal = cached.total
-            return
-        }
         do {
             let api = MobileAPI(store: store)
             let access = try await api.get("/api/JHCTIFeatureAccess/GetPublicStatus?featureId=F-OPS-012") as? [String: Any]
@@ -678,19 +676,23 @@ struct NativeCouponsView: View {
                 authenticated: principal != nil, expectedPrincipal: principal,
                 timeoutInterval: principal == nil ? 12 : couponClaimTimeout) as? [String: Any]
             guard sequence == requestSequence, principal == nativeTourismPrincipal(store.session?.accessToken) else { return }
-            guard let rows = (result?["data"] ?? result?["Data"] ?? result?["Items"] ?? result?["items"]) as? [[String: Any]] else {
-                throw MobileAPIError.unavailable("领券活动分页回执无效")
-            }
-            campaigns = target == 1 ? rows : campaigns + rows
+            let parsed = try parseNativeCouponPage(result, requestedPage: target,
+                previousRows: campaigns, previousTotal: campaignTotal)
+            campaigns = target == 1 ? parsed.rows : campaigns + parsed.rows
             campaignOwner = cacheOwner
             campaignPage = target
-            campaignTotal = integer(result?["dataCount"] ?? result?["DataCount"] ?? result?["total"] ?? result?["Total"])
-            Self.campaignCache[cacheOwner, default: [:]][target] = (.now.addingTimeInterval(Self.campaignCacheInterval), rows, campaignTotal)
+            campaignTotal = parsed.total
         } catch {
             guard sequence == requestSequence else { return }
             if (error as? MobileAPIError)?.httpStatusCode == 403 {
                 closeCampaignList()
             } else {
+                if target > 1, let pageError = error as? NativeCouponPageError,
+                   pageError == .pageOutOfRange || pageError == .changed {
+                    campaigns = []; campaignPage = 1; campaignTotal = 0
+                    await loadCampaigns(page: 1)
+                    return
+                }
                 self.error = error.localizedDescription; retryPage = target; retryTab = "claim"
             }
         }
@@ -708,19 +710,62 @@ struct NativeCouponsView: View {
             let result = try await MobileAPI(store: store).get("/api/JHCTICouponClaim/GetMyCouponPage?page=\(target)&pageSize=\(pageSize)\(filter)",
                 authenticated: true, timeoutInterval: couponClaimTimeout) as? [String: Any]
             guard sequence == requestSequence, store.session?.accessToken == token else { return }
-            guard let result,
-                  let rows = (result["data"] ?? result["Data"] ?? result["Items"] ?? result["items"]) as? [[String: Any]] else {
-                throw MobileAPIError.unavailable("我的消费券分页回执无效")
-            }
-            coupons = target == 1 ? rows : coupons + rows
+            let parsed = try parseNativeCouponPage(result, requestedPage: target,
+                previousRows: coupons, previousTotal: couponTotal)
+            coupons = target == 1 ? parsed.rows : coupons + parsed.rows
             couponPage = target
-            couponTotal = integer(result["dataCount"] ?? result["DataCount"] ?? result["total"] ?? result["Total"])
+            couponTotal = parsed.total
         } catch {
             if sequence == requestSequence, store.session?.accessToken == token {
+                if target > 1, let pageError = error as? NativeCouponPageError,
+                   pageError == .pageOutOfRange || pageError == .changed {
+                    coupons = []; couponPage = 1; couponTotal = 0
+                    await loadCoupons(page: 1)
+                    return
+                }
                 self.error = "暂时无法加载券包"
                 retryPage = target; retryTab = "mine"
             }
         }
+    }
+
+    private func parseNativeCouponPage(_ value: [String: Any]?, requestedPage: Int,
+        previousRows: [[String: Any]], previousTotal: Int) throws
+        -> (rows: [[String: Any]], total: Int) {
+        guard let value,
+              let rows = (field(value, "Data") ?? field(value, "Items")) as? [[String: Any]],
+              let page = field(value, "Page") as? Int,
+              let size = field(value, "PageSize") as? Int,
+              let pageCount = field(value, "PageCount") as? Int,
+              let total = (field(value, "DataCount") ?? field(value, "Total")) as? Int,
+              requestedPage > 0, page == requestedPage, size == pageSize, total >= 0,
+              pageCount == (total == 0 ? 0 : (total - 1) / pageSize + 1) else {
+            throw NativeCouponPageError.invalidResponse
+        }
+        if requestedPage > max(1, pageCount) { throw NativeCouponPageError.pageOutOfRange }
+        let expectedCount = total == 0 ? 0 : min(pageSize, total - (requestedPage - 1) * pageSize)
+        if rows.count != expectedCount {
+            throw requestedPage > 1 ? NativeCouponPageError.changed : NativeCouponPageError.invalidResponse
+        }
+        let ids = try rows.map { row -> String in
+            if let pascal = row["Id"], let camel = row["id"], String(describing: pascal) != String(describing: camel) {
+                throw NativeCouponPageError.invalidResponse
+            }
+            guard let id = field(row, "Id") as? String, let number = Int64(id), number > 0,
+                  String(number) == id else { throw NativeCouponPageError.invalidResponse }
+            return id
+        }
+        if Set(ids).count != ids.count {
+            throw requestedPage > 1 ? NativeCouponPageError.changed : NativeCouponPageError.invalidResponse
+        }
+        if requestedPage > 1 {
+            let previousIDs = previousRows.compactMap { field($0, "Id") as? String }
+            guard total == previousTotal, previousRows.count == (requestedPage - 1) * pageSize,
+                  previousIDs.count == previousRows.count,
+                  Set(previousIDs).count == previousIDs.count,
+                  Set(previousIDs).isDisjoint(with: ids) else { throw NativeCouponPageError.changed }
+        }
+        return (rows, total)
     }
 
     private func couponClaimAttemptPrefix(_ principal: String) -> String { "jhcti.coupon.claim.attempt.v1.\(principal)." }
@@ -830,7 +875,6 @@ struct NativeCouponsView: View {
             }
             Self.receiptChecks[owner]?.cursor = batch.keys.max() ?? ""
             if !recovered.isEmpty {
-                Self.campaignCache[principal] = nil
                 status = ""; revision += 1
             }
         } catch {
@@ -889,8 +933,18 @@ struct NativeCouponsView: View {
                     "CampaignId": id, "RequestId": requestID, "IdentityConsent": true
                 ], authenticated: true, expectedPrincipal: principal, timeoutInterval: couponClaimTimeout,
                    requireExplicitResponse: true) as? [String: Any]
+                let returnedCampaignID = receipt?["CampaignId"] ?? receipt?["campaignId"]
+                let campaignMatches = returnedCampaignID == nil || returnedCampaignID as? String == id
+                let campaignAliasesMatch = receipt?["CampaignId"] == nil || receipt?["campaignId"] == nil
+                    || (receipt?["CampaignId"] as? String) == (receipt?["campaignId"] as? String)
+                let idAliasesMatch = receipt?["Id"] == nil || receipt?["id"] == nil
+                    || (receipt?["Id"] as? String) == (receipt?["id"] as? String)
+                let typeAliasesMatch = receipt?["CampaignType"] == nil || receipt?["campaignType"] == nil
+                    || (receipt?["CampaignType"] as? String) == (receipt?["campaignType"] as? String)
                 guard let claimID = (receipt?["Id"] ?? receipt?["id"]) as? String,
-                      let number = Int64(claimID), number > 0, String(number) == claimID else {
+                      let number = Int64(claimID), number > 0, String(number) == claimID,
+                      (receipt?["CampaignType"] ?? receipt?["campaignType"]) as? String == "Platform",
+                      campaignMatches, campaignAliasesMatch, idAliasesMatch, typeAliasesMatch else {
                     throw MobileAPIError.transient(message: "领券结果未确认，请稍后查询。", retryAfterSeconds: nil)
                 }
             }
@@ -906,21 +960,18 @@ struct NativeCouponsView: View {
             guard store.session?.accessToken == token else { return }
             clearClaimAttempt(principal: principal, campaignID: id, request: requestID)
             notice = "领取成功，已放入我的消费券。"
-            Self.campaignCache[principal] = nil
             status = ""
             tab = "mine"
         } catch {
             guard store.session?.accessToken == token, !Task.isCancelled else { return }
             notice = nil
             if (error as? MobileAPIError)?.httpStatusCode == 403, error.localizedDescription == "功能待开放" {
-                Self.campaignCache[principal] = nil
                 if tab == "claim" {
                     requestSequence += 1
                     loading = false; loadingMore = false
                     closeCampaignList()
                 }
             } else if error.localizedDescription == "已达到该活动每人领取上限" {
-                Self.campaignCache[principal] = nil
                 if let index = campaigns.firstIndex(where: { display(field($0, "Id")) == id }) {
                     var campaign = campaigns.remove(at: index)
                     campaign["MyClaimLimitReached"] = true

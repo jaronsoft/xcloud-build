@@ -68,7 +68,7 @@ func nativeTicketReportHasScope(_ data: [String: Any]) -> Bool? {
               return count == first
           }), let rows = data["Items"] as? [[String: Any]] ?? data["items"] as? [[String: Any]] else { return nil }
     let flags = ["HasTicketScope", "hasTicketScope"].compactMap { data[$0] }
-    guard let flag = flags.first else { return first.intValue > 0 }
+    guard let flag = flags.first else { return nil }
     guard let scope = flag as? NSNumber, CFGetTypeID(scope) == CFBooleanGetTypeID(),
           flags.dropFirst().allSatisfy({ value in
               guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return false }

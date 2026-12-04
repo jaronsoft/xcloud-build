@@ -89,6 +89,15 @@ extension MobileAPI {
                                            purpose: "活动", expectedPrincipal: expectedPrincipal, canRefresh: true)
     }
 
+    func uploadMerchantScenicImage(_ data: Data, merchantID: String, resourceID: String, expectedPrincipal: String) async throws -> String {
+        guard Int64(merchantID).map({ $0 > 0 }) == true, Int64(resourceID).map({ $0 > 0 }) == true else {
+            throw MobileAPIError.unavailable("商户或景点范围无效")
+        }
+        return try await uploadPublicImage(data,
+            path: "/api/JHCTITourismResource/UploadMyScenicImage?merchantId=\(merchantID)&resourceId=\(resourceID)",
+            purpose: "景点", expectedPrincipal: expectedPrincipal, canRefresh: true)
+    }
+
     func uploadMyAfterSaleEvidence(_ data: Data, expectedPrincipal: String? = nil) async throws -> String {
         try await uploadMyAfterSaleEvidence(data, expectedPrincipal: expectedPrincipal, canRefresh: true)
     }

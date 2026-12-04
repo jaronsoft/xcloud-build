@@ -1,5 +1,8 @@
 import Foundation
+import ImageIO
+import PhotosUI
 import SwiftUI
+import UIKit
 
 struct MerchantScenicWorkView: View {
     @ObservedObject var store: SessionStore
@@ -20,6 +23,9 @@ struct MerchantScenicWorkView: View {
     @State private var contactPhone = ""
     @State private var visitorNotice = ""
     @State private var imageURLs = ""
+    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var imageUpload: Task<Void, Never>?
+    @State private var imageError: String?
     @State private var revision = 0
     @State private var requestSequence = 0
 
@@ -57,17 +63,20 @@ struct MerchantScenicWorkView: View {
         .background(Brand.background)
         .navigationTitle(editing == nil ? "景点经营资料" : "编辑景点资料")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: selectedPhoto) { _, item in if let item { startImageUpload(item) } }
         .task(id: "\(revision)-\(merchantID)-\(principal ?? "")") {
             if editing == nil { await load(page: 1) }
         }
         .onChange(of: principal) { _, _ in
             requestSequence += 1
+            imageUpload?.cancel(); imageUpload = nil; selectedPhoto = nil
             rows = []; total = 0; editing = nil; name = ""; description = ""; address = ""
             openingHours = ""; contactPhone = ""; visitorNotice = ""; imageURLs = ""
             error = nil; notice = nil; loading = false; saving = false; submitting = false
         }
         .onDisappear {
             requestSequence += 1
+            imageUpload?.cancel(); imageUpload = nil; selectedPhoto = nil
             editing = nil; name = ""; description = ""; address = ""
             openingHours = ""; contactPhone = ""; visitorNotice = ""; imageURLs = ""
         }
@@ -104,18 +113,84 @@ struct MerchantScenicWorkView: View {
             field("开放时间", text: $openingHours, limit: 300)
             field("联系电话", text: $contactPhone, limit: 50)
             field("游览须知", text: $visitorNotice, limit: 2000, multiline: true)
-            field("图片地址（每行一个）", text: $imageURLs, limit: 4000, multiline: true)
         }
         .disabled(readOnly)
+        scenicImageSection()
         Text("保存仅更新经营资料并进入草稿；地图、预约方式、场次与推荐设置会保留。")
             .font(.caption).foregroundStyle(Brand.muted)
         if readOnly {
             Text("资料正在审核中，当前只能查看。").font(.caption).foregroundStyle(Brand.muted)
         } else {
             Button(saving ? "正在保存…" : "保存草稿") { Task { await saveDraft(resource: resource) } }
-                .buttonStyle(.borderedProminent).tint(Brand.primary).disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button("取消编辑") { editing = nil; error = nil }
+                .buttonStyle(.borderedProminent).tint(Brand.primary).disabled(saving || imageUpload != nil || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("取消编辑") { imageUpload?.cancel(); imageUpload = nil; selectedPhoto = nil; editing = nil; error = nil }
                 .buttonStyle(.bordered)
+        }
+    }
+
+    @ViewBuilder private func scenicImageSection() -> some View {
+        let images = imageURLs.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        VStack(alignment: .leading, spacing: 10) {
+            Text("景点图片").font(.headline)
+            Text("最多 20 张，第一张作为详情封面。")
+                .font(.caption).foregroundStyle(Brand.muted)
+            if !images.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(Array(images.enumerated()), id: \.offset) { index, url in
+                            VStack(alignment: .leading, spacing: 5) {
+                                AsyncImage(url: URL(string: url)) { phase in
+                                    if let image = phase.image { image.resizable().scaledToFill() }
+                                    else { Color(uiColor: .secondarySystemGroupedBackground).overlay { Image(systemName: "photo").foregroundStyle(Brand.muted) } }
+                                }.frame(width: 112, height: 84).clipShape(RoundedRectangle(cornerRadius: 8))
+                                Text(index == 0 ? "详情封面" : "图片 \(index + 1)").font(.caption)
+                                if !readOnly { Button("移除") { imageURLs = images.enumerated().filter { $0.offset != index }.map(\.element).joined(separator: "\n") }.font(.caption) }
+                            }.frame(width: 112, alignment: .leading)
+                        }
+                    }
+                }.scrollIndicators(.hidden)
+            }
+            if !readOnly {
+                PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                    Label(imageUpload == nil ? "从相册添加图片" : "正在上传图片…", systemImage: "photo.badge.plus")
+                }.buttonStyle(.bordered).disabled(imageUpload != nil || images.count >= 20 || saving)
+            }
+            if let imageError { Text(imageError).font(.caption).foregroundStyle(.red) }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    @MainActor private func startImageUpload(_ item: PhotosPickerItem) {
+        let images = imageURLs.split(whereSeparator: \.isNewline).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        guard imageUpload == nil, images.count < 20, let resource = editing, !saving, !readOnly, let principal else { return }
+        let resourceID = Self.text(resource["Id"] ?? resource["id"])
+        let selectedPrincipal = principal
+        imageError = nil
+        imageUpload = Task {
+            defer { imageUpload = nil; selectedPhoto = nil }
+            do {
+                guard let original = try await item.loadTransferable(type: Data.self),
+                      let source = CGImageSourceCreateWithData(original as CFData, nil),
+                      let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceThumbnailMaxPixelSize: 1920
+                      ] as CFDictionary),
+                      let photo = UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.82),
+                      photo.count <= 5 * 1024 * 1024 else {
+                    throw MobileAPIError.unavailable("无法读取图片或图片过大，请重新选择。")
+                }
+                try Task.checkCancellation()
+                guard Self.text(editing?["Id"] ?? editing?["id"]) == resourceID, self.principal == selectedPrincipal else { return }
+                let url = try await MobileAPI(store: store).uploadMerchantScenicImage(photo, merchantID: merchantID,
+                    resourceID: resourceID, expectedPrincipal: selectedPrincipal)
+                guard !Task.isCancelled, Self.text(editing?["Id"] ?? editing?["id"]) == resourceID,
+                      self.principal == selectedPrincipal else { return }
+                var current = imageURLs.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                if !current.contains(url), current.count < 20 { current.append(url); imageURLs = current.joined(separator: "\n") }
+            } catch {
+                if !Task.isCancelled, self.principal == selectedPrincipal { imageError = error.localizedDescription }
+            }
         }
     }
 

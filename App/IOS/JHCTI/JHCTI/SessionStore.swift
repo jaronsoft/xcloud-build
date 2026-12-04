@@ -25,6 +25,27 @@ final class SessionStore: ObservableObject {
     private let account = "jhcti-tourism-session"
     private static var activityWritesInFlight: [String: UUID] = [:]
 
+    func tourismClientInstanceID() -> String? {
+        let attributes = merchantActivityWriteQuery("jhcti-tourism-client-instance-v1")
+        var query = attributes
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecSuccess, let data = result as? Data, let raw = String(data: data, encoding: .utf8),
+           let id = UUID(uuidString: raw) {
+            return id.uuidString
+        }
+        guard status == errSecItemNotFound else { return nil }
+
+        let id = UUID().uuidString
+        var item = attributes
+        item[kSecValueData as String] = Data(id.utf8)
+        // 标识与本机绑定，迁移到另一台设备后重新生成。
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess ? id : nil
+    }
+
     private func merchantActivityWriteKey(principal: String, merchantID: String) -> String? {
         let parts = principal.split(separator: ":", maxSplits: 1)
         guard parts.count == 2, let userID = Int64(parts[0]), userID > 0, String(userID) == parts[0],

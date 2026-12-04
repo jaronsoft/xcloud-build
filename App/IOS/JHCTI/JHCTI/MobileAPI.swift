@@ -397,6 +397,9 @@ final class MobileAPI {
                 #endif
                 info["AppVersion"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
                 info["BuildNumber"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+                if !path.hasSuffix("/Refresh") {
+                    info["InstanceId"] = store.tourismClientInstanceID()
+                }
                 fields["ClientInfo"] = info
                 payload = fields
             } else {

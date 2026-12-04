@@ -76,6 +76,9 @@ struct ProductDetailView: View {
                                     }
                                 }.disabled(addingToCart).tint(Brand.primary)
                             }
+                            if purchaseAccessState == .open, let merchantID = detail["MerchantId"] as? String {
+                                NativeMerchantProductCoupons(store: store, merchantID: merchantID)
+                            }
                             Divider()
                             let attributes = detail["Attributes"] as? [[String: Any]] ?? []
                             if !attributes.isEmpty {
