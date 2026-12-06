@@ -208,7 +208,11 @@ struct NativeCouponVerificationView: View {
                                         TextField("小票编号（选填）", text: $orderReference)
                                             .onChange(of: orderReference) { _, _ in resetRequestKey() }
                                     }.disabled(confirming)
-                                    if checkoutScanExpired { Text("录入已超时，请重新扫码。").foregroundStyle(.red) }
+                                    if checkoutScanExpired {
+                                        Text("请扫描顾客当前出示的券码，已填写的消费金额会保留。").foregroundStyle(.red)
+                                        Button("重新扫码") { Task { await requestScannerAccess() } }
+                                            .disabled(confirming || receiptPhotoTask != nil)
+                                    }
                                 } else {
                                     TextField("交易单号（可修改）", text: $orderReference)
                                         .disabled(confirming).onChange(of: orderReference) { _, _ in resetRequestKey() }
@@ -1051,6 +1055,10 @@ struct NativeCouponVerificationView: View {
             guard !Task.isCancelled, isCurrent() else { return }
             if firstAttempt, let status = (error as? MobileAPIError)?.httpStatusCode, [400, 403, 413, 415, 422].contains(status) {
                 forgetManualAttempt(submittedId, recovery: recovery)
+                if checkout && status == 400 &&
+                    (error.localizedDescription.contains("动态券码已更新或过期") || error.localizedDescription.contains("动态券码已过期")) {
+                    checkoutScanExpired = true
+                }
             }
             self.error = error.localizedDescription
         }

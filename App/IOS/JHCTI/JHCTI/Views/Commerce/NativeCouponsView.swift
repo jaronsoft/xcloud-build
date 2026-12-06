@@ -19,6 +19,7 @@ struct NativeCouponsView: View {
     let onLogin: () -> Void
     @State private var status = ""
     @State private var campaigns = [[String: Any]]()
+    @State private var claimNow = Date()
     @State private var campaignOwner: String?
     @State private var coupons = [[String: Any]]()
     @State private var campaignPage = 1
@@ -49,6 +50,9 @@ struct NativeCouponsView: View {
     @State private var checkoutRevision = 0
     @State private var checkoutBusy = false
     @State private var awaitingCheckoutId: String?
+    @State private var confirmNewCode = false
+    @State private var replaceScannedCode = false
+    @State private var checkoutWatch: NativeCouponCheckoutWatch?
     @State private var revision = 0
     @State private var requestSequence = 0
 
@@ -177,11 +181,18 @@ struct NativeCouponsView: View {
                         let currentOwner = nativeTourismPrincipal(store.session?.accessToken) ?? ""
                         let ownsCampaigns = campaignOwner == currentOwner
                         if ownsCampaigns && !campaigns.isEmpty {
-                            TimelineView(.periodic(from: .now, by: 1)) { context in
-                                VStack(alignment: .leading, spacing: 12) {
-                                    ForEach(campaigns.indices, id: \.self) { index in
-                                        campaignCard(campaigns[index], now: context.date, owner: currentOwner)
-                                    }
+                            let deadlines = campaigns.compactMap { nativeBusinessTimestamp(field($0, "EndsAt")) }
+                            VStack(alignment: .leading, spacing: 12) {
+                                ForEach(campaigns.indices, id: \.self) { index in
+                                    campaignCard(campaigns[index], now: claimNow, owner: currentOwner)
+                                }
+                            }
+                            .task(id: deadlines) {
+                                while !Task.isCancelled {
+                                    let now = Date()
+                                    claimNow = now
+                                    guard let next = deadlines.filter({ $0 > now }).min() else { return }
+                                    try? await Task.sleep(for: .seconds(min(60, next.timeIntervalSince(now))))
                                 }
                             }
                         }
@@ -286,6 +297,10 @@ struct NativeCouponsView: View {
                     if checkoutOrder?["Status"] as? String != "PendingPayment" {
                         couponCheckoutFeedback()
                     }
+                    if checkoutOrder == nil && scanStatus == "Scanned" {
+                        Button("重新出示") { confirmNewCode = true }
+                            .buttonStyle(.bordered)
+                    }
                 }.padding(24).frame(maxWidth: .infinity)
                 }
                     .background(Brand.background)
@@ -300,6 +315,16 @@ struct NativeCouponsView: View {
                         }
                     }
                     .interactiveDismissDisabled(checkoutBusy)
+                    .confirmationDialog("重新出示消费券？", isPresented: $confirmNewCode, titleVisibility: .visible) {
+                        Button("确认重新出示") {
+                            guard checkoutOrder == nil, scanStatus == "Scanned" else { return }
+                            replaceScannedCode = true
+                            checkoutWatch?.refresh()
+                        }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("本次核销码会更换，旧码将失效，消费券仍可使用。已生成付款单时保留原单。")
+                    }
                     .task(id: "\(scenePhase)-\(display(qrCoupon.flatMap { field($0, "Id") }) ?? "")") {
                         if scenePhase == .active { await watchCouponCheckout() }
                     }
@@ -457,19 +482,14 @@ struct NativeCouponsView: View {
                                            statusLabel: String? = nil,
                                            @ViewBuilder detail: () -> Detail) -> some View {
         let valueWidth: CGFloat = 94
-        let walletCard = statusLabel != nil
         let valueBackground = if !available {
             Color(uiColor: .tertiarySystemFill)
         } else {
-            Color(red: 216.0 / 255, green: 238.0 / 255, blue: 226.0 / 255)
+            Color(red: 248.0 / 255, green: 241.0 / 255, blue: 226.0 / 255)
         }
-        let cardBackground = if !available {
-            Color(uiColor: .secondarySystemBackground)
-        } else if walletCard {
-            Color(red: 232.0 / 255, green: 245.0 / 255, blue: 237.0 / 255)
-        } else {
-            Color.white
-        }
+        let cardBackground = available ? Color.white : Color(uiColor: .secondarySystemBackground)
+        let faceInk = Color(red: 134.0 / 255, green: 80.0 / 255, blue: 35.0 / 255)
+        let termInk = Color(red: 118.0 / 255, green: 96.0 / 255, blue: 68.0 / 255)
         let value = VStack(spacing: 3) {
             if let statusLabel {
                 couponStatusBadge(statusLabel, available: available)
@@ -486,7 +506,7 @@ struct NativeCouponsView: View {
                     currency
                     number
                 }
-                .foregroundStyle(available ? Brand.primary : Color(uiColor: .secondaryLabel))
+                .foregroundStyle(available ? faceInk : Color(uiColor: .secondaryLabel))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("面额 \(moneyText(amount)) 元")
             } else {
@@ -496,7 +516,7 @@ struct NativeCouponsView: View {
                 .font(.caption2)
         }
         .multilineTextAlignment(.center)
-        .foregroundStyle(available ? Brand.ink.opacity(0.8) : Color(uiColor: .secondaryLabel))
+        .foregroundStyle(available ? termInk : Color(uiColor: .secondaryLabel))
         .padding(.horizontal, 7)
         .padding(.vertical, statusLabel == nil ? 12 : 7)
 
@@ -525,15 +545,16 @@ struct NativeCouponsView: View {
         let minimum = couponMoney(field(item, "MinimumSpend"))
         let remaining = integer(field(item, "RemainingQuantity"))
         let validityDays = integer(field(item, "ValidityDays"))
-        let validity = validityDays > 0 ? "领取后 \(validityDays) 天内有效，最晚至活动结束" : "有效至活动结束"
+        let validity = validityDays > 0 ? "领后\(validityDays)天内有效，最迟至活动结束" : "有效至活动结束"
         let canClaim = store.session != nil
         let limit = integer(field(item, "PerUserLimit"))
         let limitReached = canClaim && field(item, "MyClaimLimitReached") as? Bool == true
         let remainingTime = display(field(item, "EndsAt"))
             .flatMap(nativeBusinessDateTime)?.timeIntervalSince(now)
         let expired = remainingTime.map { $0 <= 0 } ?? false
-        let countdown = remainingTime.map { $0 > 0 ? "距结束 \(nativeActivityCountdown($0))" : "活动已结束" }
+        let countdown = remainingTime.map { $0 > 0 ? "距结束 \(couponCountdownMinutes(Int($0 / 60)))" : "活动已结束" }
             ?? "截止时间待确认"
+        let quantity = !limitReached && !expired && remaining > 0 ? " · 剩\(remaining)张" : ""
         let actionLabel = limitReached ? "已领"
             : claimingID == id ? "领取中…" : expired ? "已结束" : remaining <= 0 ? "已领完" : canClaim ? "领取" : "请先登录"
         let disabled = limitReached || loading || expired || !canClaim || !claimingID.isEmpty || claimIdentityCheck != nil
@@ -545,9 +566,11 @@ struct NativeCouponsView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(display(field(item, "Name")) ?? "平台消费券")
                         .font(.subheadline.weight(.semibold)).foregroundStyle(limitReached ? Color.secondary : Brand.ink)
-                    Text("\(validity) · 每人限领 \(limit) 张")
+                    Text(validity)
                         .font(.caption).foregroundStyle(Brand.muted)
-                    Text(limitReached ? countdown : "\(countdown) · 剩余 \(remaining) 张")
+                    Text("每人限\(limit)张\(quantity)")
+                        .font(.caption).foregroundStyle(Brand.muted)
+                    Text(countdown)
                         .font(.caption.monospacedDigit()).foregroundStyle(Brand.muted)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -555,9 +578,10 @@ struct NativeCouponsView: View {
                     Task { await prepareClaim(item, owner: owner) }
                 } label: {
                     Text(actionLabel).font(.caption.weight(.semibold)).fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 5).frame(minWidth: 44, minHeight: 44)
+                        .padding(.horizontal, 5).frame(minWidth: 60, minHeight: 44)
                         .foregroundStyle(disabled ? Color.secondary : Color.white)
-                        .background(disabled ? Color(uiColor: .systemGray5) : Brand.primary, in: RoundedRectangle(cornerRadius: 8))
+                        .background(disabled ? Color(uiColor: .systemGray5) : Color(red: 18.0 / 255, green: 109.0 / 255, blue: 98.0 / 255),
+                                    in: RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
                 .disabled(disabled)
@@ -1015,6 +1039,8 @@ struct NativeCouponsView: View {
         checkoutActionError = nil
         checkoutRevision += 1
         awaitingCheckoutId = nil
+        confirmNewCode = false
+        replaceScannedCode = false
     }
 
     @MainActor private func watchCouponCheckout() async {
@@ -1024,15 +1050,53 @@ struct NativeCouponsView: View {
         let principal = api.nativeTourismPrincipal(token)
         let openedOrder = field(coupon, "CheckoutOrderId") as? String
         let checkout = openedOrder != nil || field(coupon, "RequiresCheckout") as? Bool == true
+        let watch = NativeCouponCheckoutWatch()
+        checkoutWatch = watch
+        var connection: Task<Void, Never>?
+        var legacy = !checkout
+        defer {
+            connection?.cancel()
+            if checkoutWatch === watch { checkoutWatch = nil }
+        }
         while !Task.isCancelled && store.session?.accessToken == token {
             var delay = 2500
+            var stateDeadline: Date?
             if !checkoutBusy {
                 let revision = checkoutRevision
                 do {
-                    let state = try await api.get("/api/JHCTICouponClaim/GetMyCouponScanStatus?couponClaimId=\(id)",
-                        authenticated: true, expectedPrincipal: principal) as? String
+                    let startedAt = Date()
+                    var snapshot: [String: Any]?
+                    if !legacy {
+                        do {
+                            guard let value = try await api.get("/api/JHCTICouponClaim/GetMyCheckoutState?couponClaimId=\(id)",
+                                authenticated: true, expectedPrincipal: principal, requireExplicitResponse: true) as? [String: Any] else {
+                                throw MobileAPIError.unavailable("现场状态回执无效")
+                            }
+                            snapshot = value
+                        } catch let failure as MobileAPIError where [404, 405].contains(failure.httpStatusCode ?? 0) {
+                            legacy = true
+                        }
+                    }
+                    let state: String?
+                    if let snapshot {
+                        state = field(snapshot, "ScanStatus") as? String
+                    } else {
+                        state = try await api.get("/api/JHCTICouponClaim/GetMyCouponScanStatus?couponClaimId=\(id)",
+                            authenticated: true, expectedPrincipal: principal) as? String
+                    }
                     try Task.checkCancellation()
                     guard !checkoutBusy, checkoutRevision == revision, store.session?.accessToken == token else { continue }
+                    if let snapshot, field(snapshot, "RealtimeEnabled") as? Bool == true {
+                        if connection == nil {
+                            connection = Task { await watch.connect(baseURL: api.baseURL, claimID: id, token: token) }
+                        }
+                    } else {
+                        connection?.cancel()
+                        connection = nil
+                    }
+                    if let snapshot, let remaining = field(snapshot, "ScanStateRemainingMs") as? Double, remaining >= 0 {
+                        stateDeadline = startedAt.addingTimeInterval(remaining / 1000)
+                    }
                     scanStatus = state ?? ""
                     if scanStatus != "Available" { qrImage = nil }
                     if checkout && (["Reserved", "Redeemed"].contains(scanStatus) || checkoutOrder != nil || openedOrder != nil) {
@@ -1041,7 +1105,9 @@ struct NativeCouponsView: View {
                         let result = try await api.get("/api/JHCTICouponClaim/GetMyCheckout?couponClaimId=\(id)&nativeApp=true\(suffix)",
                             authenticated: true, expectedPrincipal: principal) as? [String: Any]
                         try Task.checkCancellation()
-                        if !checkoutBusy, checkoutRevision == revision, store.session?.accessToken == token, let result, result["CouponClaimId"] as? String == id,
+                        guard store.session?.accessToken == token else { return }
+                        guard !checkoutBusy, checkoutRevision == revision else { continue }
+                        if let result, result["CouponClaimId"] as? String == id,
                            let resultId = result["Id"] as? String, Int64(resultId).map({ $0 > 0 }) == true,
                            result["OrderReference"] as? String == "HC\(resultId)", orderId == nil || resultId == orderId {
                             let previous = checkoutOrder?["Status"] as? String
@@ -1051,14 +1117,27 @@ struct NativeCouponsView: View {
                             if previous != result["Status"] as? String, result["Status"] as? String != "PendingPayment" {
                                 await loadCoupons(page: 1)
                             }
-                            if result["Status"] as? String != "PendingPayment" { return }
+                            if result["Status"] as? String == "PendingPayment" {
+                                if let expiry = nativeBusinessTimestamp(result["PaymentExpiresAt"]), expiry > Date() {
+                                    stateDeadline = expiry
+                                }
+                            } else {
+                                guard result["Status"] as? String == "Redeemed", nativeBusinessTimestamp(result["RefundRequestedAt"]) != nil else { return }
+                                delay = 15_000
+                            }
+                        } else {
+                            throw MobileAPIError.unavailable("现场订单回执待核对，请确认订单状态后再操作。")
                         }
                     }
-                    if !checkoutBusy && checkoutOrder == nil && (scanStatus == "ScanExpired"
+                    guard !checkoutBusy, checkoutRevision == revision else { continue }
+                    let replace = replaceScannedCode && scanStatus == "Scanned"
+                    replaceScannedCode = false
+                    if checkoutOrder == nil && (replace || scanStatus == "ScanExpired"
                         || (scanStatus == "Available" && Date().timeIntervalSince(qrIssuedAt) >= 90)) {
                         let issued = Date()
                         let prefix = "data:image/png;base64,"
-                        guard let value = try await api.get("/api/JHCTICouponClaim/GetMyCouponQr?couponClaimId=\(id)",
+                        let suffix = replace ? "&replaceScannedCode=true" : ""
+                        guard let value = try await api.get("/api/JHCTICouponClaim/GetMyCouponQr?couponClaimId=\(id)\(suffix)",
                             authenticated: true, expectedPrincipal: principal) as? String,
                               value.hasPrefix(prefix), let image = Data(base64Encoded: String(value.dropFirst(prefix.count))) else {
                             throw MobileAPIError.unavailable("消费券二维码回执无效")
@@ -1072,6 +1151,7 @@ struct NativeCouponsView: View {
                         qrImage = image
                         qrIssuedAt = issued
                         scanStatus = "Available"
+                        stateDeadline = nil
                     }
                     checkoutError = nil
                 } catch is CancellationError { return }
@@ -1080,7 +1160,13 @@ struct NativeCouponsView: View {
                     if !Task.isCancelled, checkoutRevision == revision { checkoutError = error.localizedDescription }
                 }
             }
-            try? await Task.sleep(for: .milliseconds(delay))
+            if watch.ready && checkoutError == nil && !checkoutBusy && awaitingCheckoutId == nil {
+                let qrRefresh = scanStatus == "Available" ? qrIssuedAt.addingTimeInterval(90) : nil
+                let next = [qrRefresh, stateDeadline].compactMap { $0 }.min()
+                await watch.wait(until: next)
+            } else {
+                await watch.wait(until: Date().addingTimeInterval(Double(delay) / 1000))
+            }
         }
     }
 
@@ -1092,7 +1178,8 @@ struct NativeCouponsView: View {
         let confirming = awaitingCheckoutId == order["Id"] as? String || order["PaymentClosePending"] as? Bool == true
             || order["PaymentPreparationPending"] as? Bool == true
         let amountLabel = ["PendingPayment": "应付金额", "Redeemed": "实付金额", "Closed": "原应付金额", "Reversed": "原实付金额"][state] ?? "订单金额"
-        let status = pending ? (confirming ? "支付结果确认中" : "待支付")
+        let refundPending = state == "Redeemed" && nativeBusinessTimestamp(order["RefundRequestedAt"]) != nil
+        let status = pending ? (confirming ? "支付结果确认中" : "待支付") : refundPending ? "退款待确认"
             : ["Redeemed": "已支付，消费券已核销", "Closed": "订单已关闭", "Reversed": "已退款"][state] ?? state
         VStack(alignment: .leading, spacing: 14) {
             Text(display(field(order, "StoreName")) ?? display(field(order, "MerchantName")) ?? "现场订单")
@@ -1163,8 +1250,9 @@ struct NativeCouponsView: View {
 
     private func couponTerms(_ coupon: [String: Any]) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("优惠 ¥\(display(field(coupon, "CouponAmount")) ?? "待确认") · \(minimumText(field(coupon, "MinimumSpend")))")
-                .font(.subheadline.weight(.semibold)).foregroundStyle(Brand.primary)
+            Text("最高可抵 ¥\(display(field(coupon, "CouponAmount")) ?? "待确认")")
+                .font(.title3.weight(.semibold)).foregroundStyle(Brand.primary)
+            Text(minimumText(field(coupon, "MinimumSpend"))).font(.subheadline).foregroundStyle(Brand.ink)
             Text("有效期至 \(dateText(field(coupon, "ValidUntil")))").font(.footnote).foregroundStyle(Brand.ink)
             Text("领取时间 \(dateText(field(coupon, "ClaimedAt")))").font(.footnote).foregroundStyle(Brand.muted)
         }
@@ -1201,7 +1289,7 @@ struct NativeCouponsView: View {
         checkoutRevision += 1
         checkoutError = nil
         checkoutActionError = nil
-        defer { checkoutBusy = false }
+        defer { checkoutBusy = false; checkoutWatch?.refresh() }
         do {
             let api = MobileAPI(store: store)
             let action = provider == nil ? "CloseMyCheckout" : "PayMyCheckout"
@@ -1270,5 +1358,88 @@ struct NativeCouponsView: View {
     }
     private func couponType(_ type: String) -> String {
         ["Platform": "平台消费券", "Merchant": "商户优惠券", "District": "政府消费券"][type] ?? "券类型待确认"
+    }
+
+    private func couponCountdownMinutes(_ minutes: Int) -> String {
+        let days = minutes / (24 * 60)
+        let hours = minutes / 60 % 24
+        let remainder = minutes % 60
+        if days > 0 { return "\(days)天\(hours)小时" }
+        if hours > 0 { return "\(hours)小时\(remainder)分钟" }
+        return remainder > 0 ? "\(remainder)分钟" : "不足1分钟"
+    }
+}
+
+@MainActor
+private final class NativeCouponCheckoutWatch {
+    private let signals = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    private(set) var ready = false
+
+    func refresh() { signals.continuation.yield(()) }
+
+    func wait(until deadline: Date?) async {
+        let timer = deadline.map { deadline in
+            Task {
+                try await Task.sleep(for: .seconds(max(0.25, deadline.timeIntervalSinceNow)))
+                refresh()
+            }
+        }
+        defer { timer?.cancel() }
+        var iterator = signals.stream.makeAsyncIterator()
+        _ = await iterator.next()
+    }
+
+    func connect(baseURL: URL, claimID: String, token: String) async {
+        guard baseURL.scheme == "https",
+              let endpoint = URL(string: "/Hub/CouponCheckout", relativeTo: baseURL),
+              var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: true) else { return }
+        components.scheme = "wss"
+        components.queryItems = [URLQueryItem(name: "couponClaimId", value: claimID)]
+        guard let url = components.url else { return }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let delays = [2, 5, 10, 30]
+        var failures = 0
+        while !Task.isCancelled {
+            let socket = URLSession.shared.webSocketTask(with: request)
+            socket.resume()
+            do {
+                try await withTaskCancellationHandler {
+                    guard try await read(socket, timeout: 3) == "ready" else { return }
+                    ready = true
+                    failures = 0
+                    refresh()
+                    while !Task.isCancelled {
+                        switch try await read(socket, timeout: 25) {
+                        case "changed": refresh()
+                        case "heartbeat": break
+                        default: return
+                        }
+                    }
+                } onCancel: {
+                    socket.cancel(with: .goingAway, reason: nil)
+                }
+            } catch {
+                // 连接断开或心跳超时后由同一套查单流程接管。
+            }
+            socket.cancel(with: .goingAway, reason: nil)
+            if ready {
+                ready = false
+                refresh()
+            }
+            try? await Task.sleep(for: .seconds(delays[failures]))
+            failures = min(failures + 1, delays.count - 1)
+        }
+    }
+
+    private func read(_ socket: URLSessionWebSocketTask, timeout: Int) async throws -> String? {
+        let timer = Task {
+            try await Task.sleep(for: .seconds(timeout))
+            socket.cancel(with: .goingAway, reason: nil)
+        }
+        defer { timer.cancel() }
+        guard case let .string(message) = try await socket.receive(),
+              let body = try? JSONSerialization.jsonObject(with: Data(message.utf8)) as? [String: Any] else { return nil }
+        return body["type"] as? String
     }
 }

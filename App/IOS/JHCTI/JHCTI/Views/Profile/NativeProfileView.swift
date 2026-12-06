@@ -70,11 +70,15 @@ struct ProfileView: View {
     @State var captchaRequestGeneration = 0
     @State var agreements: [AgreementContent] = []
     @State private var shownAgreement: AgreementContent?
+    @State private var agreementRecordsOwner: String?
     @State var error: String?
     @State var busy = false
     @State var sendingPhoneCode = false
     @State private var loggingOut = false
     @State var loginEnabled = false
+    @State var loginStatusLoading = true
+    @State var loginStatusUnavailable = false
+    @State private var loginStatusRevision = 0
     @State private var cacheBytes = 0
     @State private var cacheManagementOpen = false
     @State private var clearImageCacheSelected = true
@@ -99,7 +103,8 @@ struct ProfileView: View {
     }
 
     private var profileSubtitle: String? {
-        guard store.session != nil else { return "注册或登录后，可同步个人服务" }
+        guard store.session != nil else { return nil }
+        if let path = profileRuntime.tourismProfile?["PendingAvatarUrl"] as? String, !path.isEmpty { return "头像审核中" }
         return profileRuntime.tourismProfile?["ProfileReviewStatus"] as? String == "Pending"
             ? "资料审核中；审核通过后对外生效" : nil
     }
@@ -114,10 +119,6 @@ struct ProfileView: View {
 
     private var loginAvailable: Bool {
         loginEnabled || smsEnabled || recoveryEnabled
-    }
-
-    private var loginPrompt: String {
-        loginAvailable ? "登录后同步个人收藏、票券和行程信息。" : "文旅账号登录功能暂未开放；公开内容仍可浏览。"
     }
 
     private func openWorkAccess(_ title: String) {
@@ -159,7 +160,7 @@ struct ProfileView: View {
         case "门票核销":
             if store.session == nil { serviceNotice = "请先登录已获授权的文旅工作人员账号，再使用门票核销。" }
             else { ticketVerificationOpen = true }
-        case "我的消费券": openCouponCenter()
+        case "我的消费券": couponTab = "mine"; couponsOpen = true
         default: serviceNotice = name + "原生页面正在完善"
         }
     }
@@ -199,8 +200,14 @@ struct ProfileView: View {
                         if store.session == nil {
                         VStack(alignment: .leading, spacing: 9) {
                             NativeProfileCategoryHeading(title: "文旅账号", icon: "person.crop.circle")
-                            Text(loginPrompt)
-                                .font(.system(size: 14)).foregroundStyle(Brand.muted)
+                            if loginStatusLoading {
+                                ProgressView("正在读取登录服务状态…").font(.caption)
+                            } else if loginStatusUnavailable {
+                                Button("登录服务状态暂时无法确认，点此重试") { loginStatusRevision += 1 }
+                                    .font(.caption)
+                            } else if loginAvailable {
+                                Text("登录后同步个人收藏、票券和行程信息。").font(.caption).foregroundStyle(Brand.muted)
+                            }
                             Button { authOpen = true } label: {
                                 Text("注册或登录")
                                     .font(.system(size: 14, weight: .semibold))
@@ -209,7 +216,7 @@ struct ProfileView: View {
                                     .background(loginAvailable ? Brand.primary : Brand.muted, in: Capsule())
                                     .contentShape(Capsule())
                             }
-                            .disabled(!loginAvailable)
+                            .disabled(loginStatusLoading || !loginAvailable)
                             .buttonStyle(.plain)
                         }
                         .padding(13)
@@ -221,6 +228,7 @@ struct ProfileView: View {
                                 .font(.system(size: 14)).foregroundStyle(Brand.primary)
                         }
                         NativeProfileCommonServicesSection(
+                            hasSession: store.session != nil,
                             onSelect: openCommonService,
                             onShowAll: { allServicesOpen = true }
                         )
@@ -251,6 +259,11 @@ struct ProfileView: View {
                             profileInfoRow("隐私政策", detail: privacyAgreement == nil ? "暂不可用" : nil,
                                            enabled: privacyAgreement != nil) {
                                 shownAgreement = privacyAgreement
+                            }
+                            if store.session != nil {
+                                profileInfoRow("协议确认记录") {
+                                    agreementRecordsOwner = nativeTourismPrincipal(store.session?.accessToken)
+                                }
                             }
                         }
                         NativeProfileSettingsGroup(title: "应用设置", icon: "gearshape") {
@@ -388,9 +401,10 @@ struct ProfileView: View {
         }
         .task {
             cacheBytes = NativePublicCache.shared.sizeBytes() + URLCache.shared.currentDiskUsage + URLCache.shared.currentMemoryUsage
-            await loadAgreements()
         }
+        .task(id: loginStatusRevision) { await loadAgreements() }
         .task(id: store.session?.accessToken) { await profileRuntime.load() }
+        .onChange(of: nativeTourismPrincipal(store.session?.accessToken)) { _, _ in agreementRecordsOwner = nil }
             .alert("服务提示", isPresented: Binding(
                 get: { serviceNotice != nil },
                 set: { if !$0 { serviceNotice = nil } }
@@ -473,6 +487,14 @@ struct ProfileView: View {
             }
             .sheet(item: $shownAgreement) { item in
                 NativeAgreementContentView(agreement: item) { shownAgreement = nil }
+            }
+            .sheet(isPresented: Binding(
+                get: { agreementRecordsOwner != nil },
+                set: { if !$0 { agreementRecordsOwner = nil } }
+            )) {
+                if let owner = agreementRecordsOwner {
+                    NativeProfileAgreementRecordsView(store: store, owner: owner)
+                }
             }
             .sheet(isPresented: $activityRegistrationsOpen) {
                 ActivityRegistrationsView(store: store)
@@ -575,6 +597,9 @@ struct ProfileView: View {
         } else if title == "我的票券" {
             guard store.session != nil else { serviceNotice = "请先登录文旅账号，再查看门票订单和凭证。"; return }
             ticketOrdersOpen = true
+        } else if title == "我的优惠", store.session != nil {
+            couponTab = "mine"
+            couponsOpen = true
         } else if title == "消费券" {
             openCouponCenter()
         } else {

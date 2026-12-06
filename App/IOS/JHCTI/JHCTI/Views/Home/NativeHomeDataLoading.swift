@@ -83,6 +83,13 @@ extension HomeView {
         }
         do {
             let api = MobileAPI(store: store)
+            var featureUnavailable = false
+            func isFeatureOpen(_ featureID: String) async -> Bool {
+                if featureID.isEmpty { return true }
+                let access = await api.featureAccessState(featureID, allowStale: allowStale, forceRefresh: forceRefresh)
+                if !allowStale && access == .unavailable { featureUnavailable = true }
+                return access == .open
+            }
             let layout: NativeHomeLayoutSnapshot
             if let cachedLayout { layout = cachedLayout }
             else { layout = try await api.fetchHomeLayout(isCurrent: isCurrentLoad) }
@@ -114,12 +121,7 @@ extension HomeView {
                 let title = entry["Title"] as? String ?? entry["title"] as? String ?? ""
                 let targetPath = entry["TargetPath"] as? String ?? entry["targetPath"] as? String ?? ""
                 let featureID = homeModuleIdForTarget(targetType, pageKey, title, targetPath)
-                let featureOpen: Bool
-                if featureID.isEmpty { featureOpen = true }
-                else {
-                    featureOpen = await api.featureEnabled(featureID,
-                        allowStale: allowStale, forceRefresh: forceRefresh)
-                }
+                let featureOpen = await isFeatureOpen(featureID)
                 guard isCurrentLoad() else { return }
                 if featureOpen {
                     availableQuickEntries.append(entry)
@@ -135,7 +137,7 @@ extension HomeView {
             if !hasConfiguredQuickEntries {
                 for (index, featureID) in fallbackShortcutFeatures.enumerated() {
                     if visibleFallbackShortcuts.count == 8 { break }
-                    let featureOpen = await api.featureEnabled(featureID, allowStale: allowStale, forceRefresh: forceRefresh)
+                    let featureOpen = await isFeatureOpen(featureID)
                     guard isCurrentLoad() else { return }
                     if featureOpen {
                         visibleFallbackShortcuts.append(index)
@@ -153,8 +155,7 @@ extension HomeView {
                 let title = item["Title"] as? String ?? item["title"] as? String ?? ""
                 let targetPath = item["TargetPath"] as? String ?? item["targetPath"] as? String ?? ""
                 let featureID = homeModuleIdForTarget(targetType, pageKey, title, targetPath)
-                let targetOpen = featureID.isEmpty ? true : await api.featureEnabled(featureID,
-                    allowStale: allowStale, forceRefresh: forceRefresh)
+                let targetOpen = await isFeatureOpen(featureID)
                 guard isCurrentLoad() else { return }
                 if targetOpen { visibleOperations.append(item) }
             }
@@ -181,8 +182,7 @@ extension HomeView {
             var published: [String: [[String: Any]]] = [:]
             var catalogErrors: [String: String] = [:]
             for module in candidates {
-                let featureEnabled = module.featureID.isEmpty ? true : await api.featureEnabled(module.featureID,
-                    allowStale: allowStale, forceRefresh: forceRefresh)
+                let featureEnabled = await isFeatureOpen(module.featureID)
                 guard isCurrentLoad() else { return }
                 guard featureEnabled else { continue }
                 enabled.append(module)
@@ -233,7 +233,7 @@ extension HomeView {
                 .filter { key in key == "featured" || enabled.contains(where: { $0.id == key }) }
             featuredTitle = (featuredModule?["Title"] as? String ?? featuredModule?["title"] as? String)
                 .flatMap { $0.isEmpty ? nil : $0 } ?? "精选推荐"
-            let scenicEnabled = await api.featureEnabled("MODULE-SCENIC", allowStale: allowStale, forceRefresh: forceRefresh)
+            let scenicEnabled = await isFeatureOpen("MODULE-SCENIC")
             guard isCurrentLoad() else { return }
             let excludedRecommendationTypes = Set(["banner", "quickentry", "servicestatus", "noticebar", "promobanner"])
             let configuredRecommendations = components.filter { item in
@@ -255,8 +255,7 @@ extension HomeView {
                 let title = item["Title"] as? String ?? item["title"] as? String ?? ""
                 let targetPath = item["TargetPath"] as? String ?? item["targetPath"] as? String ?? ""
                 let featureID = homeModuleIdForTarget(type, pageKey, title, targetPath)
-                let targetModuleOpen = featureID.isEmpty ? true : await api.featureEnabled(
-                    featureID, allowStale: allowStale, forceRefresh: forceRefresh)
+                let targetModuleOpen = await isFeatureOpen(featureID)
                 guard isCurrentLoad() else { return }
                 if targetModuleOpen {
                     visibleRecommendations.append(item)
@@ -277,11 +276,12 @@ extension HomeView {
                 guard isCurrentLoad() else { return }
                 featured = response?["data"] as? [[String: Any]] ?? response?["Data"] as? [[String: Any]] ?? []
             } else { featured = [] }
+            if featureUnavailable { error = "服务状态暂时无法确认" }
         } catch is CancellationError {
             return
         } catch {
             guard isCurrentLoad() else { return }
-            if !hasVisibleContent { self.error = error.localizedDescription }
+            if !hasVisibleContent { self.error = "首页暂时无法加载" }
         }
         guard isCurrentLoad() else { return }
         loading = false

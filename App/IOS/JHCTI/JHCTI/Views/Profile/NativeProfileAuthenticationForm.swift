@@ -30,24 +30,18 @@ struct NativeProfileAuthenticationForm: View {
             Text("注册或登录")
                 .font(.system(size: 16, weight: .semibold)).foregroundStyle(Brand.ink)
             HStack(spacing: 18) {
-                if smsEnabled {
-                    Button("短信验证码") { smsMode = true; recoveryMode = false; error = nil; onLoadCaptcha() }
-                        .foregroundStyle(smsMode ? Brand.primary : Brand.muted)
-                        .frame(minHeight: 44).contentShape(Rectangle())
-                        .disabled(busy || sendingPhoneCode)
-                }
-                if loginEnabled {
-                    Button("手机号密码") { smsMode = false; recoveryMode = false; error = nil }
-                        .foregroundStyle(smsMode || recoveryMode ? Brand.muted : Brand.primary)
-                        .frame(minHeight: 44).contentShape(Rectangle())
-                        .disabled(busy || sendingPhoneCode)
-                }
-                if recoveryEnabled {
-                    Button("找回密码") { recoveryMode = true; smsMode = false; smsCode = ""; error = nil; onLoadCaptcha() }
-                        .foregroundStyle(recoveryMode ? Brand.primary : Brand.muted)
-                        .frame(minHeight: 44).contentShape(Rectangle())
-                        .disabled(busy || sendingPhoneCode)
-                }
+                Button("短信验证码") { smsMode = true; recoveryMode = false; error = nil; onLoadCaptcha() }
+                    .foregroundStyle(smsEnabled && smsMode ? Brand.primary : Brand.muted)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                    .disabled(!smsEnabled || busy || sendingPhoneCode)
+                Button("手机号密码") { smsMode = false; recoveryMode = false; error = nil }
+                    .foregroundStyle(loginEnabled && !smsMode && !recoveryMode ? Brand.primary : Brand.muted)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                    .disabled(!loginEnabled || busy || sendingPhoneCode)
+                Button("找回密码") { recoveryMode = true; smsMode = false; smsCode = ""; error = nil; onLoadCaptcha() }
+                    .foregroundStyle(recoveryEnabled && recoveryMode ? Brand.primary : Brand.muted)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                    .disabled(!recoveryEnabled || busy || sendingPhoneCode)
             }
             .font(.system(size: NativeTypography.size(14), weight: .semibold))
             TextField("请输入已绑定的手机号", text: $phone)

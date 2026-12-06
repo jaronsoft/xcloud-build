@@ -31,12 +31,23 @@ struct DiningPublicReservationPanel: View {
     let onRequestCancel: (String) -> Void
     let onCheckWithdrawal: (NativeDiningReservationAttempt, Bool) -> Void
     private var isSubmitting: Bool { creation.busy }
+    @State private var panel = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("到店预订").font(.headline).foregroundStyle(Brand.ink)
             Text("选择日期、时段和人数，提交后由门店确认；当前不收取预付款。")
                 .font(.caption).foregroundStyle(Brand.muted)
+            HStack(spacing: 8) {
+                if featureState == "open" {
+                    Button(panel == "book" ? "收起预订" : "立即预订") { panel = panel == "book" ? "" : "book" }
+                        .buttonStyle(.bordered).disabled(creation.busy)
+                }
+                if isAuthenticated {
+                    Button(panel == "mine" ? "收起我的预订" : "我的预订") { panel = panel == "mine" ? "" : "mine" }
+                        .buttonStyle(.bordered).disabled(creation.busy || withdrawal.busy)
+                }
+            }
             if isAuthenticated { pendingCreations }
             if featureState == "loading" {
                 ProgressView("正在读取预订开放状态…")
@@ -46,7 +57,7 @@ struct DiningPublicReservationPanel: View {
             } else if featureState == "error" {
                 Text(errorMessage ?? "餐饮预订暂时无法读取").font(.subheadline).foregroundStyle(.red)
                 Button("重试读取", action: onRetry).buttonStyle(.bordered)
-            } else {
+            } else if featureState == "open" && panel == "book" {
                 DatePicker("预订日期", selection: $selectedDate,
                            in: businessCalendar.startOfDay(for: Date())...,
                            displayedComponents: .date)
@@ -109,7 +120,7 @@ struct DiningPublicReservationPanel: View {
                         .font(.caption2).foregroundStyle(Brand.muted)
                 }
             }
-            if isAuthenticated { myReservations }
+            if isAuthenticated && panel == "mine" { myReservations }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         .background(.white, in: RoundedRectangle(cornerRadius: 12))
@@ -131,7 +142,10 @@ struct DiningPublicReservationPanel: View {
                 Text("暂未查到已落库的原申请。若原时段仍可预订，请沿用原申请资料重试。")
                     .font(.caption).foregroundStyle(Brand.muted)
                 if featureState == "open" {
-                    Button("定位原时段") { onLocateCreation(retry) }.disabled(isLoading || creation.busy)
+                    Button("定位原时段") {
+                        panel = "book"
+                        onLocateCreation(retry)
+                    }.disabled(isLoading || creation.busy)
                 }
             }
         }

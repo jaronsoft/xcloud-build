@@ -164,6 +164,7 @@ struct DiningPublicDetailView: View {
 
                     NativeRestaurantShare(storeID: id, storeName: menu["StoreName"] as? String ?? "餐饮门店")
 
+                    diningStory(menu)
                     NativeCoordinateMapCard(title: "餐厅位置", name: menu["StoreName"] as? String ?? "餐饮门店",
                         address: menu["Address"] as? String,
                         latitude: (menu["Latitude"] as? NSNumber)?.doubleValue,
@@ -171,21 +172,21 @@ struct DiningPublicDetailView: View {
                         coordinateSystem: menu["CoordinateSystem"] as? String ?? "")
 
                     DiningPublicMenuSection(store: store, menu: menu)
-                    DiningPublicPackagesSection(
-                        store: store,
-                        packages: packages,
-                        isLoading: packageLoading,
-                        isPending: packagePending,
-                        errorMessage: packageError,
-                        recoveryAvailable: packageRecoveryAvailable,
-                        recoveryBusy: packageRecoveryBusy,
-                        recoveryMessage: packageRecoveryMessage,
-                        onRetry: { Task { await loadDiningPackages() } },
-                        onBuy: { selectedDiningPackage = $0 },
-                        onRecover: { Task { await recoverPendingPackageOrder() } }
-                    )
-                    Text("菜单与价格来自门店当前公开信息；团购订单以服务端确认价格和状态为准。")
-                        .font(.caption2).foregroundStyle(Brand.muted)
+                    if packageLoading || packageError != nil || packageRecoveryAvailable || !packages.isEmpty {
+                        DiningPublicPackagesSection(
+                            store: store,
+                            packages: packages,
+                            isLoading: packageLoading,
+                            isPending: packagePending,
+                            errorMessage: packageError,
+                            recoveryAvailable: packageRecoveryAvailable,
+                            recoveryBusy: packageRecoveryBusy,
+                            recoveryMessage: packageRecoveryMessage,
+                            onRetry: { Task { await loadDiningPackages() } },
+                            onBuy: { selectedDiningPackage = $0 },
+                            onRecover: { Task { await recoverPendingPackageOrder() } }
+                        )
+                    }
                     if queueState != "loading" {
                         DiningPublicQueuePanel(
                             state: queueState,
@@ -411,6 +412,35 @@ struct DiningPublicDetailView: View {
             if error is CancellationError { return }
             if error.localizedDescription.contains("功能待开放") { packagePending = true }
             else { packageError = error.localizedDescription }
+        }
+    }
+
+    private func diningStory(_ menu: [String: Any]) -> some View {
+        let introduction = menu["ContentHtml"] as? String ?? menu["contentHtml"] as? String ?? ""
+        let photos = menu["GalleryUrls"] as? [String] ?? menu["galleryUrls"] as? [String] ?? []
+        let api = MobileAPI(store: store)
+        let hasIntroduction = nativeHTMLSourceBlocks(introduction).contains { block in
+            switch block {
+            case .text(let html): !plainTextFromHTML(html).isEmpty
+            case .image(let path, _): api.mediaURL(path) != nil
+            }
+        }
+        let hasPhotos = photos.contains { api.mediaURL($0) != nil }
+        return VStack(alignment: .leading, spacing: 8) {
+            if hasIntroduction {
+                Text("门店介绍").font(.headline).foregroundStyle(Brand.ink)
+                NativeHTMLContent(html: introduction, store: store)
+            }
+            if hasPhotos {
+                Text("门店相册").font(.headline).foregroundStyle(Brand.ink)
+                NativeProductGallery(store: store, detail: ["MediaUrls": photos], fallback: nil, imageLabel: "门店相册", height: 180)
+            }
+            if !hasIntroduction && !hasPhotos {
+                VStack(spacing: 5) {
+                    Image("DiningStoryPlaceholder").resizable().scaledToFit().frame(height: 112).accessibilityHidden(true)
+                    Text("小店故事，待续").font(.caption).foregroundStyle(Brand.muted)
+                }.frame(maxWidth: .infinity)
+            }
         }
     }
 

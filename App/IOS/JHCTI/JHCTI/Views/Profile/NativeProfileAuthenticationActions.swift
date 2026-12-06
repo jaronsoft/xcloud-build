@@ -4,10 +4,18 @@ import SwiftUI
 extension ProfileView {
     func loadAgreements() async {
         let api = MobileAPI(store: store)
+        loginStatusLoading = true
+        loginStatusUnavailable = false
         do { loginEnabled = try await api.passwordLoginEnabled() }
-        catch { if Task.isCancelled { return }; loginEnabled = false }
+        catch {
+            if Task.isCancelled { return }
+            loginEnabled = false; loginStatusUnavailable = true
+        }
         do { smsEnabled = try await api.smsLoginEnabled() }
-        catch { if Task.isCancelled { return }; smsEnabled = false }
+        catch {
+            if Task.isCancelled { return }
+            smsEnabled = false; loginStatusUnavailable = true
+        }
         do {
             guard let enabled = try await api.get("/api/JHCTITourismAuth/GetMemberRegistrationAvailability") as? Bool else {
                 throw MobileAPIError.unavailable("会员注册状态回执异常")
@@ -18,9 +26,15 @@ extension ProfileView {
             memberRegistrationEnabled = false
         }
         do { recoveryEnabled = try await api.passwordRecoveryEnabled() }
-        catch { if Task.isCancelled { return }; recoveryEnabled = false }
+        catch {
+            if Task.isCancelled { return }
+            recoveryEnabled = false; loginStatusUnavailable = true
+        }
         if Task.isCancelled { return }
-        if smsEnabled { smsMode = true; await loadCaptcha() }
+        loginStatusLoading = false
+        smsMode = smsEnabled
+        recoveryMode = !loginEnabled && !smsEnabled && recoveryEnabled
+        if smsMode || recoveryMode { await loadCaptcha() }
         do {
             var loaded: [AgreementContent] = []
             for type in ["Terms", "Privacy"] {
@@ -66,7 +80,7 @@ extension ProfileView {
                 passwordResetRequestMayHaveReachedServer = true
                 try await MobileAPI(store: store).resetPasswordWithPhoneCode(phone: phone, code: smsCode, password: recoveryPassword)
                 recoveryMode = false
-                smsMode = loginEnabled
+                smsMode = !loginEnabled && smsEnabled
                 smsCode = ""; password = ""; recoveryPassword = ""; recoveryPasswordConfirm = ""
                 error = "密码已重置，请使用新密码登录"
             } else if smsMode {

@@ -79,6 +79,7 @@ struct NativeProfileWorkAccessSection: View {
 }
 
 struct NativeProfileCommonServicesSection: View {
+    let hasSession: Bool
     let onSelect: (String) -> Void
     let onShowAll: () -> Void
 
@@ -88,7 +89,11 @@ struct NativeProfileCommonServicesSection: View {
             HStack(spacing: 6) {
                 service("我的订单", note: "商城与预订")
                 service("我的票券", note: "门票与凭证")
-                service("消费券", note: "领券与券包")
+                if hasSession {
+                    service("我的优惠", note: "优惠券与消费券")
+                } else {
+                    service("消费券", note: "领券与券包")
+                }
             }
             Button(action: onShowAll) {
                 HStack {

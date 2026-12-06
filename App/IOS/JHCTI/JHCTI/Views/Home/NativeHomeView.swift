@@ -299,7 +299,7 @@ struct HomeView: View {
                     hero
                     StatusView(loading: loading, error: error) { revision += 1 }
                         .padding(.horizontal, 16)
-                    if !loading && (error == nil || (quickEntriesConfigured && !quickEntryItems.isEmpty)) {
+                    if !loading && (error == nil || !components.isEmpty || !catalogs.isEmpty || !fallbackShortcutIndices.isEmpty) {
                         NativeHomeSectionList(
                             store: store,
                             showsShortcuts: quickEntriesConfigured ? !quickEntryItems.isEmpty : !fallbackShortcutIndices.isEmpty,

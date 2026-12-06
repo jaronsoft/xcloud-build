@@ -184,17 +184,18 @@ struct CatalogView: View {
                                 }
                             }
                             VStack(alignment: .leading, spacing: 5) {
-                                Text(row["Name"] as? String ?? row["Title"] as? String ?? module.title).font(.headline)
-                                if isDiningList, let brandName = row["RestaurantName"] as? String,
-                                   let storeName = row["Name"] as? String, brandName != storeName {
-                                    Text(brandName).font(.system(size: NativeTypography.size(11))).foregroundStyle(.secondary).lineLimit(1)
-                                }
+                                let title = isDiningList
+                                    ? ([row["Name"], row["RestaurantName"]].compactMap { $0 as? String }.first { !$0.isEmpty } ?? "江都餐饮门店")
+                                    : (row["Name"] as? String ?? row["Title"] as? String ?? module.title)
+                                Text(title).font(.headline)
                                 Text(isDiningList
                                      ? (row["Address"] as? String ?? "地址待补充")
                                      : (row["Venue"] as? String ?? row["Region"] as? String ?? ""))
                                     .font(.system(size: NativeTypography.size(11))).foregroundStyle(.secondary).lineLimit(1)
-                                if isDiningList, let hours = row["BusinessHours"] as? String, !hours.isEmpty {
-                                    Text(hours).font(.system(size: NativeTypography.size(11))).foregroundStyle(.secondary).lineLimit(1)
+                                if isDiningList {
+                                    let hours = row["BusinessHours"] as? String ?? ""
+                                    Text(hours.isEmpty ? "营业时间以门店实际信息为准" : hours)
+                                        .font(.system(size: NativeTypography.size(11))).foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 if module.id == "activities" {
                                     Text("查看活动详情").font(.system(size: NativeTypography.size(11))).foregroundStyle(Brand.primary)

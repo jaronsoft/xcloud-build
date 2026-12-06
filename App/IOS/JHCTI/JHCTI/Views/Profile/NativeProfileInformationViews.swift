@@ -7,6 +7,93 @@ struct AgreementContent: Identifiable {
     let content: String
 }
 
+struct NativeProfileAgreementRecordsView: View {
+    @Environment(\.dismiss) private var dismiss
+    let store: SessionStore
+    let owner: String
+    @State private var page = 1
+    @State private var retry = 0
+    @State private var total = 0
+    @State private var records: [Record] = []
+    @State private var loading = true
+    @State private var error: String?
+    private let pageSize = 20
+
+    private struct Record: Identifiable {
+        let id: String
+        let title: String
+        let version: String
+        let accepted: String
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if loading {
+                    ProgressView("正在读取…")
+                } else if let error {
+                    Text(error).foregroundStyle(.red)
+                    Button("重试") { retry += 1 }
+                } else if records.isEmpty {
+                    Text("暂无协议确认记录。").foregroundStyle(Brand.muted)
+                } else {
+                    ForEach(records) { record in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(record.title).font(.headline)
+                            Text("版本 \(record.version) · \(record.accepted)").font(.caption).foregroundStyle(Brand.muted)
+                        }
+                    }
+                }
+                if page > 1 || total > pageSize {
+                    HStack {
+                        Button("上一页") { page -= 1 }.disabled(loading || page == 1)
+                        Spacer()
+                        Button("下一页") { page += 1 }.disabled(loading || error != nil || page * pageSize >= total)
+                    }.buttonStyle(.borderless)
+                }
+            }
+            .navigationTitle("协议确认记录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("关闭") { dismiss() } }
+            .task(id: "\(page)-\(retry)") { await load() }
+        }
+    }
+
+    private func load() async {
+        loading = true
+        error = nil
+        records = []
+        let currentPage = page
+        defer { if !Task.isCancelled && currentPage == page { loading = false } }
+        do {
+            let api = MobileAPI(store: store)
+            guard nativeTourismPrincipal(store.session?.accessToken) == owner,
+                  let result = try await api.get("/api/JHCTIUserAgreement/GetMyAcceptances?page=\(currentPage)&pageSize=\(pageSize)",
+                    authenticated: true, expectedPrincipal: owner, requireExplicitResponse: true) as? [String: Any],
+                  let rows = (result["Data"] ?? result["data"]) as? [[String: Any]],
+                  let count = (result["DataCount"] ?? result["dataCount"]) as? Int, count >= rows.count, rows.count <= pageSize else {
+                throw MobileAPIError.unavailable("协议确认记录暂时无法读取。")
+            }
+            guard !Task.isCancelled, currentPage == page, nativeTourismPrincipal(store.session?.accessToken) == owner else { return }
+            let parsed = rows.compactMap { row -> Record? in
+                guard let id = (row["Id"] ?? row["id"]) as? String, let numeric = Int64(id), numeric > 0 else { return nil }
+                let title = (row["Title"] ?? row["title"]) as? String ?? ""
+                let version = (row["Version"] ?? row["version"]) as? String ?? ""
+                let accepted = (row["AcceptedAt"] ?? row["acceptedAt"]) as? String ?? ""
+                return Record(id: id, title: title, version: version,
+                              accepted: String(accepted.replacingOccurrences(of: "T", with: " ").prefix(16)))
+            }
+            guard parsed.count == rows.count, Set(parsed.map(\.id)).count == rows.count else {
+                throw MobileAPIError.unavailable("协议确认记录暂时无法读取。")
+            }
+            total = count
+            records = parsed
+        } catch {
+            if !Task.isCancelled, currentPage == page { self.error = "协议确认记录暂时无法读取。" }
+        }
+    }
+}
+
 struct NativeProfileAboutView: View {
     @EnvironmentObject private var releases: NativeAppReleases
     let store: SessionStore

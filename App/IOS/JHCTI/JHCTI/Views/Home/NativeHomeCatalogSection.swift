@@ -49,11 +49,13 @@ struct NativeHomeCatalogSection: View {
                                     ActivityDetailView(store: store, id: rows[index]["Id"] as? String ?? "")
                                 } else if module.id == "hotels" {
                                     HotelPublicDetailView(store: store, id: rows[index]["Id"] as? String ?? "")
+                                } else if module.id == "dining" {
+                                    DiningPublicDetailView(store: store, id: rows[index]["Id"] as? String ?? "")
                                 } else { CatalogView(store: store, module: module) }
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     catalogImage(catalogCover(rows[index]), height: 100)
-                                    Text(rows[index]["Name"] as? String ?? module.title)
+                                    Text(rows[index]["Name"] as? String ?? rows[index]["RestaurantName"] as? String ?? module.title)
                                         .font(.system(size: NativeTypography.size(13), weight: .semibold))
                                         .foregroundStyle(Brand.ink).lineLimit(1)
                                     if module.id == "products",
@@ -61,6 +63,10 @@ struct NativeHomeCatalogSection: View {
                                         Text("¥\(price, specifier: "%.2f") 起")
                                             .font(.system(size: NativeTypography.size(12), weight: .semibold))
                                             .foregroundStyle(Color(red: 0.72, green: 0.27, blue: 0.20))
+                                    }
+                                    if module.id == "dining", let address = rows[index]["Address"] as? String, !address.isEmpty {
+                                        Text(address).font(.system(size: NativeTypography.size(12)))
+                                            .foregroundStyle(Brand.muted).lineLimit(1)
                                     }
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                             }.buttonStyle(.plain)
