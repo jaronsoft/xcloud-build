@@ -17,6 +17,7 @@ struct NearbyActivitySection: View {
             } else {
                 if let error {
                     Text(error).font(.system(size: NativeTypography.size(13))).foregroundStyle(Brand.muted)
+                        .accessibilityAddTraits(.updatesFrequently)
                     Button("重试附近活动查询", action: onRetry).foregroundStyle(Brand.primary)
                 } else if activities.isEmpty {
                     Text("附近暂无可按位置展示的进行中或后续活动。")

@@ -193,6 +193,7 @@ func nativeSearchResultPage(_ response: [String: Any], page: Int, pageSize: Int)
         return maximumLength.map { text.utf16.count <= $0 } ?? true
     }
     var keys = Set<String>()
+    var rows: [[String: Any]] = []
     for row in catalog.rows {
         guard let id = stringField(row, pascal: "Id", camel: "id"), let numericID = Int64(id), numericID > 0,
               String(numericID) == id,
@@ -207,6 +208,12 @@ func nativeSearchResultPage(_ response: [String: Any], page: Int, pageSize: Int)
               nativeSearchTargetIsConsistent(type: type, id: id, targetPath: targetPath),
               optionalStringFieldIsValid(row, pascal: "AdmissionType", camel: "admissionType") else { return nil }
         if !keys.insert("\(type.lowercased()):\(id)").inserted { return nil }
+        // 卡片和详情共用校验后的字段，兼容小写回执。
+        var result: [String: Any] = ["Id": id, "Type": type, "Title": title, "TargetPath": targetPath]
+        result["Summary"] = row["Summary"] ?? row["summary"]
+        result["ImageUrl"] = row["ImageUrl"] ?? row["imageUrl"]
+        result["AdmissionType"] = row["AdmissionType"] ?? row["admissionType"]
+        rows.append(result)
     }
-    return (catalog.rows, catalog.total, firstPageCount.intValue, continuationToken)
+    return (rows, catalog.total, firstPageCount.intValue, continuationToken)
 }

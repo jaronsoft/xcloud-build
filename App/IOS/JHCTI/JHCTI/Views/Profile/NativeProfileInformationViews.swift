@@ -1,4 +1,82 @@
+import CoreFoundation
 import SwiftUI
+
+private func nativeProfileAgreementField(_ source: [String: Any], _ name: String) -> Any? {
+    let camel = name.prefix(1).lowercased() + String(name.dropFirst())
+    let hasPascal = source.keys.contains(name)
+    let hasCamel = source.keys.contains(camel)
+    guard hasPascal || hasCamel else { return nil }
+    let pascal = source[name]
+    let lower = source[camel]
+    if hasPascal && hasCamel {
+        guard let pascal, let lower,
+              let left = try? JSONSerialization.data(withJSONObject: pascal, options: [.sortedKeys, .fragmentsAllowed]),
+              let right = try? JSONSerialization.data(withJSONObject: lower, options: [.sortedKeys, .fragmentsAllowed]),
+              left == right else { return nil }
+    }
+    return hasPascal ? pascal : lower
+}
+
+private func nativeProfileAgreementInteger(_ value: Any?) -> Int? {
+    if let text = value as? String, text.range(of: "^[0-9]+$", options: .regularExpression) != nil {
+        return Int(text)
+    }
+    guard let number = value as? NSNumber,
+          CFGetTypeID(number) != CFBooleanGetTypeID(),
+          number.doubleValue.isFinite,
+          number.doubleValue <= Double(Int32.max),
+          number.doubleValue.rounded(.towardZero) == number.doubleValue else { return nil }
+    return Int(exactly: number.int64Value)
+}
+
+private func nativeProfileAgreementSnowflake(_ value: Any?) -> String? {
+    guard let text = value as? String,
+          text.range(of: "^[1-9][0-9]{0,18}$", options: .regularExpression) != nil,
+          let number = Int64(text), number > 0 else { return nil }
+    return text
+}
+
+private func nativeProfileAgreementDate(_ value: String) -> String? {
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    var raw = trimmed
+    if raw.count > 10 {
+        let separator = raw.index(raw.startIndex, offsetBy: 10)
+        if raw[separator] == " " { raw.replaceSubrange(separator...separator, with: "T") }
+    }
+    guard raw.range(of: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,7})?(?:Z|[+-]\\d{2}:?\\d{2})?$", options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+    let zoneSuffix = raw.range(of: "(?:Z|[+-]\\d{2}:?\\d{2})$", options: [.regularExpression, .caseInsensitive])
+    var datePart = zoneSuffix.map { String(raw[..<$0.lowerBound]) } ?? raw
+    if let fraction = datePart.range(of: "\\.\\d{1,7}$", options: .regularExpression) {
+        datePart.removeSubrange(fraction)
+    }
+    let calendar = Calendar(identifier: .gregorian)
+    let timeZone = TimeZone(identifier: "Asia/Shanghai")!
+    let instant: Date
+    if let suffix = zoneSuffix {
+        var normalized = datePart + String(raw[suffix])
+        normalized = normalized.replacingOccurrences(of: "([+-]\\d{2})(\\d{2})$", with: "$1:$2", options: .regularExpression)
+        if normalized.hasSuffix("z") { normalized = String(normalized.dropLast()) + "Z" }
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime]
+        guard let parsed = parser.date(from: normalized) else { return nil }
+        instant = parsed
+    } else {
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.calendar = calendar
+        parser.timeZone = timeZone
+        parser.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        parser.isLenient = false
+        guard let parsed = parser.date(from: datePart), parser.string(from: parsed) == datePart else { return nil }
+        instant = parsed
+    }
+    let display = DateFormatter()
+    display.locale = Locale(identifier: "en_US_POSIX")
+    display.calendar = calendar
+    display.timeZone = timeZone
+    display.dateFormat = "yyyy-MM-dd HH:mm"
+    return display.string(from: instant)
+}
 
 struct AgreementContent: Identifiable {
     let id: String
@@ -70,20 +148,39 @@ struct NativeProfileAgreementRecordsView: View {
             guard nativeTourismPrincipal(store.session?.accessToken) == owner,
                   let result = try await api.get("/api/JHCTIUserAgreement/GetMyAcceptances?page=\(currentPage)&pageSize=\(pageSize)",
                     authenticated: true, expectedPrincipal: owner, requireExplicitResponse: true) as? [String: Any],
-                  let rows = (result["Data"] ?? result["data"]) as? [[String: Any]],
-                  let count = (result["DataCount"] ?? result["dataCount"]) as? Int, count >= rows.count, rows.count <= pageSize else {
+                  let responsePage = nativeProfileAgreementInteger(nativeProfileAgreementField(result, "Page")),
+                  let responseSize = nativeProfileAgreementInteger(nativeProfileAgreementField(result, "PageSize")),
+                  let count = nativeProfileAgreementInteger(nativeProfileAgreementField(result, "DataCount")),
+                  let responsePageCount = nativeProfileAgreementInteger(nativeProfileAgreementField(result, "PageCount")),
+                  let rows = nativeProfileAgreementField(result, "Data") as? [[String: Any]],
+                  count >= 0, count <= Int(Int32.max), responsePage == currentPage,
+                  responseSize == pageSize, rows.count <= pageSize else {
                 throw MobileAPIError.unavailable("协议确认记录暂时无法读取。")
             }
-            guard !Task.isCancelled, currentPage == page, nativeTourismPrincipal(store.session?.accessToken) == owner else { return }
-            let parsed = rows.compactMap { row -> Record? in
-                guard let id = (row["Id"] ?? row["id"]) as? String, let numeric = Int64(id), numeric > 0 else { return nil }
-                let title = (row["Title"] ?? row["title"]) as? String ?? ""
-                let version = (row["Version"] ?? row["version"]) as? String ?? ""
-                let accepted = (row["AcceptedAt"] ?? row["acceptedAt"]) as? String ?? ""
-                return Record(id: id, title: title, version: version,
-                              accepted: String(accepted.replacingOccurrences(of: "T", with: " ").prefix(16)))
+            let expectedPageCount = count == 0 ? 0 : (count - 1) / pageSize + 1
+            let offset = (currentPage - 1) * pageSize
+            let expectedRows = min(pageSize, max(0, count - offset))
+            guard responsePageCount == expectedPageCount,
+                  currentPage <= max(1, expectedPageCount),
+                  rows.count == expectedRows else {
+                throw MobileAPIError.unavailable("协议确认记录分页信息与请求不一致，请重新加载。")
             }
-            guard parsed.count == rows.count, Set(parsed.map(\.id)).count == rows.count else {
+            guard !Task.isCancelled, currentPage == page, nativeTourismPrincipal(store.session?.accessToken) == owner else { return }
+            let parsed = try rows.map { row -> Record in
+                guard let id = nativeProfileAgreementSnowflake(nativeProfileAgreementField(row, "Id")),
+                      nativeProfileAgreementSnowflake(nativeProfileAgreementField(row, "AgreementId")) != nil,
+                      let type = nativeProfileAgreementField(row, "AgreementType") as? String,
+                      type == "Terms" || type == "Privacy",
+                      let key = nativeProfileAgreementField(row, "AgreementKey") as? String, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      let version = nativeProfileAgreementField(row, "Version") as? String, !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      let title = nativeProfileAgreementField(row, "Title") as? String, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      let acceptedRaw = nativeProfileAgreementField(row, "AcceptedAt") as? String,
+                      let accepted = nativeProfileAgreementDate(acceptedRaw) else {
+                    throw MobileAPIError.unavailable("协议确认记录暂时无法读取。")
+                }
+                return Record(id: id, title: title, version: version, accepted: accepted)
+            }
+            guard Set(parsed.map(\.id)).count == rows.count else {
                 throw MobileAPIError.unavailable("协议确认记录暂时无法读取。")
             }
             total = count

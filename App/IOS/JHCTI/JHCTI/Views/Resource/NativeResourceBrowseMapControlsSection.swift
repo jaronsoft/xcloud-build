@@ -45,6 +45,7 @@ struct NativeResourceBrowseMapControlsSection: View {
                 Text(locatorMessage)
                     .font(.system(size: NativeTypography.size(14)))
                     .foregroundStyle(.red)
+                    .accessibilityAddTraits(.updatesFrequently)
                 if locatorMessage.contains("定位权限未开启") {
                     Button("前往系统设置开启位置权限", action: onOpenLocationSettings)
                         .foregroundStyle(Brand.primary)
@@ -58,6 +59,7 @@ struct NativeResourceBrowseMapControlsSection: View {
                             .font(.system(size: NativeTypography.size(12)))
                             .foregroundStyle(Color(red: 0.55, green: 0.42, blue: 0.12))
                             .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.updatesFrequently)
                         Button(nearbyResourceRetryLoading ? "正在重试…" : "重试附近\(nearbyResourceTitle)",
                                action: onRetryNearbyResources)
                             .font(.system(size: NativeTypography.size(12), weight: .semibold))
@@ -69,6 +71,7 @@ struct NativeResourceBrowseMapControlsSection: View {
                         Text(nearbyResourceRetryError)
                             .font(.system(size: NativeTypography.size(12)))
                             .foregroundStyle(.red)
+                            .accessibilityAddTraits(.updatesFrequently)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -87,6 +90,8 @@ struct NativeResourceBrowseMapControlsSection: View {
                     }
                 }
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("地图点位类型筛选")
 
             if selectedFilter == "全部" || selectedFilter == "景点" {
                 HStack(spacing: 8) {
@@ -129,6 +134,7 @@ struct NativeResourceBrowseMapControlsSection: View {
                         Text(manualRegionsError)
                             .font(.system(size: NativeTypography.size(12)))
                             .foregroundStyle(.red)
+                            .accessibilityAddTraits(.updatesFrequently)
                     }
                     if !selectedManualRegion.isEmpty && error != nil {
                         Button("重试区域景点查询") {
