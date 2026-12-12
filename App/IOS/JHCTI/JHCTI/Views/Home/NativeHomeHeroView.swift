@@ -75,11 +75,14 @@ struct NativeHomeHeroView: View {
     let overlay: [String: Any]?
     let bannerSlides: [[String: Any]]
     let bannerDesign: [String: Any]?
+    let voiceOverEnabled: Bool
     @Binding var bannerIndex: Int
     @Binding var bannerManualPauseUntil: Date
+    let bannerAutoplayEnabled: Bool
+    let onBannerAutoplayToggle: () -> Void
     @Binding var search: String
     let onSearch: (String) -> Void
-    let onBannerTap: () -> Void
+    let onBannerTap: ([String: Any]) -> Void
 
     var body: some View {
         let searchBar = bannerDesign?["SearchBar"] as? [String: Any] ?? [:]
@@ -101,6 +104,13 @@ struct NativeHomeHeroView: View {
         let subtitleSize = CGFloat((overlay?["SubtitleFontSize"] as? NSNumber)?.doubleValue ?? 11)
         let titleIsSerif = (overlay?["TitleFontFamily"] as? String) == "SystemSerif"
         let titleVisible = imageURL != nil && (overlay?["IsTextVisible"] as? Bool ?? true)
+        let targetPath = slide.map { consistentHomeStringField($0, upperKey: "TargetPath", lowerKey: "targetPath") }
+        let hasTarget = targetPath?.isValid == true
+            && (targetPath?.value).flatMap { NativeHomeBannerDestination(rawPath: $0) } != nil
+        let buttonLabel = ((titleVisible ? [title, subtitle] : []) + [slideAltText])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "，")
         let decorVisible = overlay?["IsDecorVisible"] as? Bool ?? true
         let textLeft = CGFloat(min(0.65, max(0.02, (overlay?["TextLeft"] as? NSNumber)?.doubleValue ?? 0.08)))
         let textTop = CGFloat(min(0.5, max(0.18, (overlay?["TextTop"] as? NSNumber)?.doubleValue ?? 0.26)))
@@ -117,7 +127,7 @@ struct NativeHomeHeroView: View {
 
         return GeometryReader { geometry in
             ZStack(alignment: .topLeading) {
-                NativeBannerImage(url: imageURL, fallback: titleVisible ? "Hero" : "HomeLandmarks",
+                let background = NativeBannerImage(url: imageURL, fallback: titleVisible ? "Hero" : "HomeLandmarks",
                                   focusX: CGFloat(imagePositionX), focusY: CGFloat(imagePositionY))
                     .frame(height: 300).clipShape(RoundedRectangle(cornerRadius: 10))
                     .overlay {
@@ -125,14 +135,20 @@ struct NativeHomeHeroView: View {
                                        startPoint: .top, endPoint: .bottom)
                     }
                     .overlay(Color.black.opacity(overlayOpacity))
-                    .accessibilityLabel(slideAltText)
-                    .accessibilityHidden(slideAltText.isEmpty)
+                if hasTarget, let slide {
+                    Button { onBannerTap(slide) } label: { background.contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(buttonLabel.isEmpty ? "打开首页推荐内容" : buttonLabel)
+                } else {
+                    background.accessibilityLabel(slideAltText).accessibilityHidden(slideAltText.isEmpty)
+                }
                 if decorVisible {
                     NativeBannerImage(url: MobileAPI(store: store).mediaURL(overlay?["DecorImageUrl"] as? String),
                                       fallback: "Mascots", focusX: 0.5, focusY: 0.5)
                         .frame(width: geometry.size.width * decorWidth, height: geometry.size.height * decorHeight)
                         .padding(.leading, geometry.size.width * decorLeft).padding(.top, geometry.size.height * decorTop)
                         .accessibilityLabel(decorAltText)
+                        .allowsHitTesting(false)
                         .zIndex(textAboveDecor ? 3 : 4)
                 }
                 if titleVisible {
@@ -168,6 +184,8 @@ struct NativeHomeHeroView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(width: geometry.size.width * (1 - textLeft - 0.04), alignment: .leading)
                     .padding(.leading, geometry.size.width * textLeft).padding(.top, geometry.size.height * textTop)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(hasTarget)
                     .zIndex(textAboveDecor ? 4 : 3)
                 }
                 if showSearchBar {
@@ -181,28 +199,7 @@ struct NativeHomeHeroView: View {
                     .background(.white.opacity(searchOpacity), in: RoundedRectangle(cornerRadius: searchCornerRadius))
                     .padding(.horizontal, 22).frame(maxHeight: .infinity, alignment: .bottom)
                 }
-                if bannerSlides.count > 1 {
-                    let indicatorStyle = bannerDesign?["IndicatorStyle"] as? String ?? "Dots"
-                    if indicatorStyle == "Numbers" {
-                        Text("\(bannerIndex + 1)/\(bannerSlides.count)")
-                            .font(.system(size: 11, weight: .medium)).foregroundStyle(.white)
-                            .padding(.horizontal, 9).padding(.vertical, 4)
-                            .background(.black.opacity(0.35), in: Capsule())
-                            .padding(.bottom, 80).frame(maxHeight: .infinity, alignment: .bottom)
-                    } else if indicatorStyle != "None" {
-                        HStack(spacing: 7) {
-                            ForEach(bannerSlides.indices, id: \.self) { index in
-                                Button {
-                                    bannerIndex = index
-                                    bannerManualPauseUntil = Date().addingTimeInterval(5)
-                                } label: {
-                                    Capsule().fill(index == bannerIndex ? Brand.primary : Color.white.opacity(0.7))
-                                        .frame(width: index == bannerIndex ? 18 : 7, height: 7)
-                                }.buttonStyle(.plain).accessibilityLabel("切换到第 \(index + 1) 张主视觉")
-                            }
-                        }.padding(.bottom, 80).frame(maxHeight: .infinity, alignment: .bottom)
-                    }
-                }
+                if bannerSlides.count > 1 { carouselControls }
             }
             .frame(height: 300)
             .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { value in
@@ -213,13 +210,70 @@ struct NativeHomeHeroView: View {
                 let direction = horizontal < 0 ? 1 : -1
                 let next = bannerIndex + direction
                 let loops = bannerDesign?["Loop"] as? Bool ?? true
-                if next < 0 { bannerIndex = loops ? bannerSlides.count - 1 : 0 }
-                else if next >= bannerSlides.count { bannerIndex = loops ? 0 : bannerSlides.count - 1 }
-                else { bannerIndex = next }
-                bannerManualPauseUntil = Date().addingTimeInterval(5)
+                if next < 0 { selectSlide(loops ? bannerSlides.count - 1 : 0) }
+                else if next >= bannerSlides.count { selectSlide(loops ? 0 : bannerSlides.count - 1) }
+                else { selectSlide(next) }
             })
-            .onTapGesture(perform: onBannerTap)
         }
         .frame(height: 300)
+    }
+
+    private var carouselControls: some View {
+        let indicatorStyle = bannerDesign?["IndicatorStyle"] as? String ?? "Dots"
+        let loops = bannerDesign?["Loop"] as? Bool ?? true
+        let canAdvance = loops || bannerIndex < bannerSlides.count - 1
+        let showArrows = voiceOverEnabled || indicatorStyle == "Numbers" || indicatorStyle == "None"
+        let showPlayback = !voiceOverEnabled && canAdvance && bannerDesign?["AutoPlay"] as? Bool == true
+
+        return HStack(spacing: 8) {
+            if showArrows {
+                Button {
+                    selectSlide(bannerIndex == 0 ? bannerSlides.count - 1 : bannerIndex - 1)
+                } label: {
+                    Image(systemName: "chevron.left").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .disabled(!loops && bannerIndex == 0)
+                .accessibilityLabel("上一张首页主视觉")
+                if voiceOverEnabled {
+                    Text("第 \(bannerIndex + 1) 张，共 \(bannerSlides.count) 张")
+                } else if indicatorStyle == "Numbers" {
+                    Text("\(bannerIndex + 1)/\(bannerSlides.count)")
+                }
+                Button {
+                    selectSlide(bannerIndex == bannerSlides.count - 1 ? 0 : bannerIndex + 1)
+                } label: {
+                    Image(systemName: "chevron.right").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .disabled(!canAdvance)
+                .accessibilityLabel("下一张首页主视觉")
+            } else {
+                ForEach(bannerSlides.indices, id: \.self) { index in
+                    Button {
+                        selectSlide(index)
+                    } label: {
+                        Capsule().fill(index == bannerIndex ? Brand.primary : Color.white.opacity(0.7))
+                            .frame(width: index == bannerIndex ? 18 : 7, height: 7)
+                            .frame(minWidth: 18, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("切换到第 \(index + 1) 张主视觉")
+                    .accessibilityAddTraits(index == bannerIndex ? .isSelected : [])
+                }
+            }
+            if showPlayback {
+                Button(action: onBannerAutoplayToggle) {
+                    Text(bannerAutoplayEnabled ? "暂停" : "播放").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel(bannerAutoplayEnabled ? "暂停首页主视觉轮播" : "播放首页主视觉轮播")
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 12)).foregroundStyle(.white)
+        .padding(.horizontal, 10).background(.black.opacity(0.65), in: Capsule())
+        .padding(.bottom, 62).frame(maxHeight: .infinity, alignment: .bottom).zIndex(5)
+    }
+
+    private func selectSlide(_ index: Int) {
+        bannerIndex = index
+        bannerManualPauseUntil = Date().addingTimeInterval(5)
     }
 }

@@ -221,6 +221,8 @@ struct ResourceView: View {
                 if mapActive, navigationPath.isEmpty, !selectedManualRegion.isEmpty { startManualRegionSearch(selectedManualRegion) }
                 return
             }
+            // 权限弹窗待选择期间保持定位，离开到后台后才清除位置及附近结果。
+            guard phase == .background else { return }
             cancelManualRegionsLoad()
             if locator.location != nil || locator.busy {
                 expireNearbyLocation("离开地图后附近结果已清除，请重新查找附近\(nearbyResourceTitle)。")
@@ -314,7 +316,7 @@ struct ResourceView: View {
     }
 
     private func hasActiveNearbyLocation(_ location: CLLocation) -> Bool {
-        mapActive && scenePhase == .active && selectedManualRegion.isEmpty
+        mapActive && scenePhase != .background && selectedManualRegion.isEmpty
             && locator.location?.timestamp == location.timestamp
     }
 

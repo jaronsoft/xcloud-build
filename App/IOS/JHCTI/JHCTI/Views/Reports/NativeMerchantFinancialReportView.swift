@@ -38,6 +38,13 @@ struct MerchantFinancialReportView: View {
     private var canReadSalesAndCoupons: Bool {
         hasRole(["MerchantAdmin", "ReportReadOnly"]) || hasRole(["FinanceReadOnly"], merchantWide: true)
     }
+    private var canReadCouponDetails: Bool {
+        roles.contains {
+            let role = $0["RoleCode"] as? String
+            return (role == "MerchantAdmin" || role == "ReportReadOnly") &&
+                (($0["StoreId"] as? String) == "0" || ($0["StoreEnabled"] as? Bool) == true)
+        }
+    }
     private var canReadTicketReport: Bool {
         hasRole(["MerchantAdmin", "ReportReadOnly", "FinanceReadOnly"], merchantWide: true) ||
             hasRole(["TicketVerifier", "Verifier"])
@@ -102,10 +109,12 @@ struct MerchantFinancialReportView: View {
                         reportLine("撤销", "\(summary["ReversalCount"] ?? 0) 笔 · 金额 \(summary["ReversalAmount"] ?? "0.00")")
                         reportLine("净值", "\(summary["NetRedemptionCount"] ?? 0) 笔 · 优惠 \(summary["NetDiscountAmount"] ?? "0.00")")
                     }.font(.system(size: NativeTypography.size(14))).merchantCard()
-                    Button(couponDetails.isEmpty ? "查看消费券核销明细" : "刷新消费券核销明细") {
-                        Task { await loadCouponDetails(reset: true) }
-                    }.font(.caption)
-                    ForEach(couponDetails.indices, id: \.self) { index in
+                    if canReadCouponDetails {
+                        Button(couponDetails.isEmpty ? "查看消费券核销明细" : "刷新消费券核销明细") {
+                            Task { await loadCouponDetails(reset: true) }
+                        }.font(.caption)
+                    }
+                    ForEach(canReadCouponDetails ? couponDetails.indices : 0..<0, id: \.self) { index in
                         let row = couponDetails[index]
                         VStack(alignment: .leading, spacing: 5) {
                             Text(row["CampaignName"] as? String ?? row["campaignName"] as? String ?? "消费券核销")
@@ -130,7 +139,7 @@ struct MerchantFinancialReportView: View {
                             }
                         }.merchantCard()
                     }
-                    if couponDetails.count < couponDetailTotal {
+                    if canReadCouponDetails && couponDetails.count < couponDetailTotal {
                         Button(couponDetailLoading ? "加载中…" : "加载更多消费券明细") {
                             Task { await loadCouponDetails(reset: false) }
                         }.disabled(couponDetailLoading).font(.caption)
@@ -389,7 +398,7 @@ struct MerchantFinancialReportView: View {
     }
 
     private func loadCouponDetails(reset: Bool) async {
-        guard !couponDetailLoading, let token = store.session?.accessToken,
+        guard canReadCouponDetails, !couponDetailLoading, let token = store.session?.accessToken,
               let expectedPrincipal = nativeTourismPrincipal(token) else { return }
         let requestedMerchantID = merchantID
         couponDetailsRequestSequence += 1

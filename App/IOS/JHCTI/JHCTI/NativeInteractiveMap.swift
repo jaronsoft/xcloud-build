@@ -1,6 +1,7 @@
 import SwiftUI
 import MapKit
 import CoreLocation
+import UIKit
 
 struct NativeMapPin: Identifiable, Equatable {
     let id: String
@@ -18,20 +19,17 @@ private final class NativeDetailLocator: NSObject, ObservableObject, @preconcurr
     @Published var message: String?
     @Published var permissionDenied = false
     private var manager: CLLocationManager?
-    private var timeout: Timer?
-    private var expiry: Timer?
+    private var timeout: Task<Void, Never>?
+    private var expiry: Task<Void, Never>?
     private var startedAt = Date()
     private var fixRequested = false
 
     func locate() {
         guard !busy else { return }
         stop()
-        busy = true; message = nil; permissionDenied = false; startedAt = Date(); fixRequested = false
+        busy = true; fixRequested = false
         let source = CLLocationManager()
         manager = source; source.delegate = self; source.desiredAccuracy = kCLLocationAccuracyHundredMeters
-        timeout = Timer.scheduledTimer(withTimeInterval: 20, repeats: false) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.finish("定位超时，请检查定位服务后重试。") }
-        }
         switch source.authorizationStatus {
         case .notDetermined: source.requestWhenInUseAuthorization()
         case .authorizedAlways, .authorizedWhenInUse: requestFix(source)
@@ -42,18 +40,25 @@ private final class NativeDetailLocator: NSObject, ObservableObject, @preconcurr
 
     func stop(clearPoint: Bool = true) {
         manager?.stopUpdatingLocation(); manager?.delegate = nil; manager = nil
-        timeout?.invalidate(); timeout = nil; busy = false
-        if clearPoint { expiry?.invalidate(); expiry = nil; point = nil; message = nil }
+        timeout?.cancel(); timeout = nil; busy = false
+        if clearPoint { expiry?.cancel(); expiry = nil; point = nil; message = nil; permissionDenied = false }
     }
 
     private func finish(_ error: String?) {
         manager?.stopUpdatingLocation(); manager?.delegate = nil; manager = nil
-        timeout?.invalidate(); timeout = nil; busy = false; message = error
+        timeout?.cancel(); timeout = nil; busy = false; message = error
     }
 
     private func requestFix(_ source: CLLocationManager) {
         guard source === manager, !fixRequested, busy else { return }
-        fixRequested = true; source.requestLocation()
+        fixRequested = true; startedAt = Date()
+        // 定位时限从请求坐标开始计算，等待用户选择系统权限的时间不计入。
+        timeout = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.finish("定位超时，请检查定位服务后重试。")
+        }
+        source.requestLocation()
     }
 
     func locationManagerDidChangeAuthorization(_ source: CLLocationManager) {
@@ -77,10 +82,10 @@ private final class NativeDetailLocator: NSObject, ObservableObject, @preconcurr
         finish(nil); point = usable
         let expiresAt = nativeMapLocationDisplayExpiresAt(sampleAt: usable.timestamp.timeIntervalSince1970,
                                                            receivedAt: now.timeIntervalSince1970)
-        expiry = Timer.scheduledTimer(withTimeInterval: max(0.01, expiresAt - Date().timeIntervalSince1970), repeats: false) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.point = nil; self?.message = "位置信息已过期，请重新定位查看距离。"
-            }
+        expiry = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0, expiresAt - Date().timeIntervalSince1970))) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.point = nil; self?.message = "位置信息已过期，请重新定位查看距离。"
         }
     }
 
@@ -223,20 +228,51 @@ struct NativeInteractiveMapView: View {
             .onChange(of: pins) { _, _ in
                 fullScreen = false; region = nil; selectedID = nil; failed = false; loading = true; navigationError = nil; revision += 1; locator.stop()
             }
-            .onChange(of: scenePhase) { _, phase in if phase != .active { locator.stop() } }
+            // 系统授权弹窗会暂时使场景失去焦点，真正进入后台时才撤销定位。
+            .onChange(of: scenePhase) { _, phase in if phase == .background { locator.stop() } }
+            // 内嵌和全屏地图共用状态，在外层播报一次。
+            .onChange(of: distance) { _, value in announceMapStatus(value) }
+            .onChange(of: locator.message) { _, value in announceMapStatus(value) }
+            .onChange(of: navigationError) { _, value in announceMapStatus(value) }
+            .onChange(of: selectedID) { _, _ in navigationError = nil }
+            .onChange(of: failed) { _, value in
+                if value { announceMapStatus(mapLoadFailure) }
+            }
             .onDisappear { if !fullScreen { locator.stop() } }
         }
+    }
+
+    private let mapLoadFailure = "地图暂时无法加载，可稍后重试或使用导航。"
+
+    private func announceMapStatus(_ message: String?) {
+        guard scenePhase == .active, UIAccessibility.isVoiceOverRunning, let message else { return }
+        UIAccessibility.post(notification: .announcement, argument: message)
     }
 
     @ViewBuilder private var actions: some View {
         VStack(alignment: .leading, spacing: 6) {
             if loading { ProgressView("正在加载地图…") }
             if failed {
-                Text("地图暂时无法加载，可稍后重试或使用导航。")
+                Text(mapLoadFailure)
                 Button("重新加载地图") { failed = false; loading = true; revision += 1 }
             }
+            if pins.count > 1 {
+                Menu {
+                    ForEach(pins) { pin in
+                        Button { selectedID = pin.id } label: {
+                            if selectedID == pin.id { Label(pin.name, systemImage: "checkmark") }
+                            else { Text(pin.name) }
+                        }
+                        .accessibilityAddTraits(selectedID == pin.id ? .isSelected : [])
+                    }
+                } label: {
+                    Label(selected?.name ?? "选择点位", systemImage: "mappin").frame(minHeight: 44)
+                }
+                .accessibilityLabel("选择地图点位")
+                .accessibilityValue(selected?.name ?? "未选择")
+            }
             if let selected {
-                Text(selected.name).fontWeight(.semibold).lineLimit(2)
+                if pins.count == 1 { Text(selected.name).fontWeight(.semibold).lineLimit(2) }
                 if let distance { Text(distance).foregroundStyle(Brand.primary) }
                 if let point = locator.point {
                     Text("定位精度约 \(Int(point.horizontalAccuracy.rounded())) 米；直线估算，实际路程以导航为准。")
@@ -253,7 +289,7 @@ struct NativeInteractiveMapView: View {
                         }
                     }.frame(minHeight: 44)
                 }
-            } else { Text("轻点标记查看名称、距离和导航入口。") }
+            }
             if let message = locator.message { Text(message).foregroundStyle(Brand.muted) }
             if let navigationError { Text(navigationError).foregroundStyle(.red) }
             if locator.permissionDenied, let url = URL(string: UIApplication.openSettingsURLString) { Link("前往系统设置", destination: url) }

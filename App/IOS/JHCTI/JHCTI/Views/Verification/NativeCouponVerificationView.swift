@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import ImageIO
 import SwiftUI
 import VisionKit
 import PhotosUI
@@ -79,6 +80,7 @@ struct NativeCouponVerificationView: View {
     @State private var merchantRequestSequence = 0
     @State private var recordReadTask: Task<Void, Never>?
     @State private var receiptImage: NativeCouponReceiptImage?
+    @State private var showReceiptAtOriginalSize = false
     @State private var receiptLoadingId: String?
     @State private var receiptError: String?
     @State private var receiptRequestSequence = 0
@@ -263,7 +265,7 @@ struct NativeCouponVerificationView: View {
                                 if records.count < recordTotal {
                                     Button("加载更多") { startLoadingRecords(page: recordPage + 1, append: true) }.disabled(loading)
                                 }
-                                if selectedStore?["CanRead"] as? Bool == true, !records.isEmpty, let error {
+                                if !records.isEmpty, let error, !error.hasPrefix("核销成功") {
                                     Text(error).font(.system(size: NativeTypography.size(14))).foregroundStyle(.red)
                                 }
                             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -321,8 +323,7 @@ struct NativeCouponVerificationView: View {
                     guard receiptCameraRequest?.id == request.id, store.session?.accessToken == request.accessToken,
                           featureOpen, canRedeem, preview != nil, !confirming else { return }
                     receiptPickerItem = nil
-                    updateReceiptPhoto(image)
-                    resetRequestKey()
+                    prepareReceiptPhoto { Self.receiptJPEG(image) }
                 }
             }
             .onChange(of: receiptPickerItem) { _, item in
@@ -331,11 +332,27 @@ struct NativeCouponVerificationView: View {
             .sheet(isPresented: $showFeatureStatus, onDismiss: { revision += 1 }) {
                 NativeFeaturePendingView(store: store, featureId: "F-OPS-012")
             }
-            .sheet(item: $receiptImage) { item in
+            .sheet(item: $receiptImage, onDismiss: { showReceiptAtOriginalSize = false }) { item in
                 NavigationStack {
-                    ScrollView([.horizontal, .vertical]) {
+                    GeometryReader { viewport in
                         if let image = UIImage(data: item.data) {
-                            Image(uiImage: image).resizable().scaledToFit().padding(12)
+                            let fittedWidth = max(0, viewport.size.width - 24)
+                            let largerThanViewport = image.size.width > fittedWidth
+                            ScrollView(showReceiptAtOriginalSize ? [.horizontal, .vertical] : .vertical) {
+                                Image(uiImage: image).resizable().scaledToFit()
+                                    .frame(width: showReceiptAtOriginalSize ? max(fittedWidth, image.size.width) : fittedWidth)
+                                    .padding(12)
+                                    .accessibilityLabel("核销小票照片")
+                            }
+                            .toolbar {
+                                if largerThanViewport {
+                                    ToolbarItem(placement: .topBarLeading) {
+                                        Button(showReceiptAtOriginalSize ? "适合宽度" : "查看原图") {
+                                            showReceiptAtOriginalSize.toggle()
+                                        }
+                                    }
+                                }
+                            }
                         } else {
                             VStack(spacing: 8) {
                                 Image(systemName: "photo").font(.system(size: 30))
@@ -664,32 +681,63 @@ struct NativeCouponVerificationView: View {
     }
 
     @MainActor private func startReceiptPhotoRead(_ item: PhotosPickerItem) {
+        // 清空选择器绑定，允许用户再次选择同一张照片。
+        receiptPickerItem = nil
+        prepareReceiptPhoto {
+            guard let data = try? await item.loadTransferable(type: Data.self), !Task.isCancelled,
+                  let thumbnail = Self.receiptThumbnail(from: data) else { return nil }
+            return Self.receiptJPEG(UIImage(cgImage: thumbnail))
+        }
+    }
+
+    @MainActor private func prepareReceiptPhoto(_ encode: @escaping @Sendable () async -> Data?) {
         guard let token = store.session?.accessToken, featureOpen, canRedeem, preview != nil, !confirming else { return }
         receiptPhotoTask?.cancel()
         receiptDraftSequence += 1
         let sequence = receiptDraftSequence
-        // 清空选择器绑定，允许用户再次选择同一张照片。
-        receiptPickerItem = nil
         receiptPhoto = nil
         error = nil
         resetRequestKey()
         receiptPhotoTask = Task {
-            let data = try? await item.loadTransferable(type: Data.self)
-            // 相册读取可能在切换账号、门店或关闭表单后才返回。
+            let worker = Task.detached(priority: .userInitiated, operation: encode)
+            let data = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            // 图片处理期间可能已切换账号、门店或关闭表单。
             guard !Task.isCancelled, receiptDraftSequence == sequence,
                   store.session?.accessToken == token, featureOpen, canRedeem, preview != nil else { return }
             receiptPhotoTask = nil
-            updateReceiptPhoto(data.flatMap { UIImage(data: $0) })
-            if receiptPhoto == nil { receiptPickerItem = nil }
+            receiptPhoto = data
+            if data == nil { error = "无法读取或压缩小票照片，请重新选择。" }
         }
     }
 
-    @MainActor private func updateReceiptPhoto(_ image: UIImage?) {
-        receiptPhoto = nil
-        guard let jpeg = image?.jpegData(compressionQuality: 0.82) else { error = "读取小票照片失败，请重新选择。"; return }
-        guard jpeg.count <= 5 * 1024 * 1024 else { error = "照片超过 5 MB，请重新拍摄或选择。"; return }
-        receiptPhoto = jpeg
-        error = nil
+    nonisolated private static let receiptMaxPixels: CGFloat = 2048
+
+    nonisolated private static func receiptThumbnail(from data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int(receiptMaxPixels)
+        ] as CFDictionary)
+    }
+
+    nonisolated private static func receiptJPEG(_ image: UIImage) -> Data? {
+        let original = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        guard original.width > 0, original.height > 0, !Task.isCancelled else { return nil }
+        let scale = min(1, receiptMaxPixels / max(original.width, original.height))
+        let size = CGSize(width: max(1, (original.width * scale).rounded(.down)),
+                          height: max(1, (original.height * scale).rounded(.down)))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let rect = CGRect(origin: .zero, size: size)
+        let jpeg = renderer.jpegData(withCompressionQuality: 0.82) { context in
+            context.cgContext.setFillColor(UIColor.white.cgColor)
+            context.cgContext.fill(rect)
+            image.draw(in: rect)
+        }
+        return jpeg.isEmpty || jpeg.count > 5 * 1024 * 1024 ? nil : jpeg
     }
 
     private var confirmationAmountSummary: String {

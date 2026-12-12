@@ -419,7 +419,9 @@ final class MobileAPI {
             .flatMap(Int.init).map { min(60, max(0, $0)) }
         let envelope = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let apiStatus = envelope["status"] as? Int ?? envelope["Status"] as? Int
-        if authenticated && (status == 401 || apiStatus == 401) {
+        // HTTP 失败由传输状态决定；成功传输才读取业务状态。
+        let responseStatus = (200..<300).contains(status) ? apiStatus ?? status : status
+        if authenticated && responseStatus == 401 {
             if canRefresh, let old = requestSession {
                 _ = try await refreshSession(old)
                 try Task.checkCancellation()
@@ -430,16 +432,16 @@ final class MobileAPI {
             if store.session?.accessToken == requestSession?.accessToken { store.clear() }
             throw MobileAPIError.unavailable("登录已失效，请重新登录")
         }
-        if status == 401 || apiStatus == 401 {
+        if responseStatus == 401 {
             if path == "/api/JHCTITourismAuth/Refresh" { throw RefreshRejected() }
-            throw MobileAPIError.rejected(statusCode: apiStatus ?? status, message: "登录已失效，请重新登录")
+            throw MobileAPIError.rejected(statusCode: responseStatus, message: "登录已失效，请重新登录")
         }
         if !(200..<300).contains(status) || (envelope["Success"] as? Bool == false) || (envelope["success"] as? Bool == false) {
             let message = (envelope["Msg"] ?? envelope["msg"] ?? envelope["Message"] ?? envelope["message"]) as? String
-            if status == 403 || apiStatus == 403 {
+            if responseStatus == 403 {
                 throw MobileAPIError.forbidden(message ?? "当前账号无权执行此操作")
             }
-            throw MobileAPIError.rejected(statusCode: apiStatus ?? status,
+            throw MobileAPIError.rejected(statusCode: responseStatus,
                                            message: message ?? "请求失败，请稍后重试",
                                            retryAfterSeconds: retryAfter)
         }

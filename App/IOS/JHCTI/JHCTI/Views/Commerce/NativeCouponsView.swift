@@ -11,6 +11,7 @@ struct NativeCouponsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
     @ScaledMetric(relativeTo: .footnote) private var statusFontSize: CGFloat = 14
     @ScaledMetric(relativeTo: .largeTitle) private var couponAmountFontSize: CGFloat = 32
@@ -30,6 +31,7 @@ struct NativeCouponsView: View {
     @State private var loadingMore = false
     @State private var claimingID = ""
     @State private var claimIdentityCheck: UUID?
+    @State private var unreadableIdentityCampaign: (id: UUID, campaign: [String: Any], owner: String)?
     @State private var nextManualRefreshAt = Date.distantPast
     @State private var error: String?
     @State private var retryPage: Int?
@@ -64,6 +66,10 @@ struct NativeCouponsView: View {
     private let statuses = [("", "全部"), ("Available", "可使用"), ("Reserved", "使用中"), ("Redeemed", "已使用"), ("Expired", "已过期")]
 
     var body: some View {
+        ScrollViewReader { couponCenter(scroll: $0) }
+    }
+
+    private func couponCenter(scroll: ScrollViewProxy) -> some View {
         VStack(spacing: 0) {
             HStack {
                 headerAction(symbol: "xmark", label: "关闭消费券") { dismiss() }
@@ -93,7 +99,7 @@ struct NativeCouponsView: View {
                         couponLimitNotice
                     } else {
                         couponWarning(title: claimFeedback.title, message: claimFeedback.message) {
-                            if claimFeedback == .uncertain {
+                            if claimFeedback == .uncertain || claimFeedback == .activeHolding {
                                 Button("查看券包", action: openWallet).buttonStyle(.bordered).tint(Brand.primary)
                             }
                         }
@@ -103,6 +109,13 @@ struct NativeCouponsView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if tab == "claim", let unreadableIdentityCampaign {
+                        couponWarning(title: "实名资料暂时无法读取", message: "登记过的实名资料暂时无法读取。请重试，持续出现时请联系平台处理。") {
+                            Button("重试领取") {
+                                Task { await prepareClaim(unreadableIdentityCampaign.campaign, owner: unreadableIdentityCampaign.owner) }
+                            }.buttonStyle(.bordered).tint(Brand.primary).disabled(loading || loadingMore || claimIdentityCheck != nil)
+                        }.id("coupon-identity-warning")
+                    }
                     Text("商户优惠券用于商城结算；平台消费券按活动规则领取和核销。")
                         .font(.caption).foregroundStyle(Brand.muted)
                     if tab == "claim" {
@@ -227,6 +240,12 @@ struct NativeCouponsView: View {
                     }
                 }.padding(16)
             }.background(Brand.background)
+                .onChange(of: unreadableIdentityCampaign?.id) { _, id in
+                    guard tab == "claim", id != nil else { return }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                        scroll.scrollTo("coupon-identity-warning", anchor: .top)
+                    }
+                }
         }
         .accessibilityHidden(pendingCampaign != nil)
         .overlay {
@@ -338,11 +357,12 @@ struct NativeCouponsView: View {
     }
 
     private enum CouponClaimFeedback {
-        case limitReached, uncertain, rejected
+        case limitReached, activeHolding, uncertain, rejected
 
         var title: String {
             switch self {
             case .limitReached: "已达本活动领取上限"
+            case .activeHolding: "已有同券型待用券"
             case .uncertain: "暂未确认是否领到"
             case .rejected: "本次未能领券"
             }
@@ -351,6 +371,7 @@ struct NativeCouponsView: View {
         var message: String {
             switch self {
             case .limitReached: ""
+            case .activeHolding: "请先使用已有券，或等券过期、待支付订单处理完后再领。"
             case .uncertain: "请先查看「我的券包」。如果没有这张券，可以回到活动再试一次。"
             case .rejected: "请刷新活动后再试。"
             }
@@ -570,6 +591,10 @@ struct NativeCouponsView: View {
                         .font(.caption).foregroundStyle(Brand.muted)
                     Text("每人限\(limit)张\(quantity)")
                         .font(.caption).foregroundStyle(Brand.muted)
+                    if field(item, "SingleActiveCouponPerUser") as? Bool == true {
+                        Text("有未用的有效券或待支付券时暂停领取。")
+                            .font(.caption).foregroundStyle(Brand.muted)
+                    }
                     Text(countdown)
                         .font(.caption.monospacedDigit()).foregroundStyle(Brand.muted)
                 }
@@ -668,6 +693,7 @@ struct NativeCouponsView: View {
 
     @MainActor private func clearClaimIdentityCheck() {
         claimIdentityCheck = nil
+        unreadableIdentityCampaign = nil
         pendingCampaign = nil; identityNotReady = false
     }
 
@@ -921,6 +947,7 @@ struct NativeCouponsView: View {
         // 实名回执只用于发起该次检查的活动和当前页面。
         let check = UUID()
         claimIdentityCheck = check
+        unreadableIdentityCampaign = nil
         defer { if claimIdentityCheck == check { claimIdentityCheck = nil } }
         func isCurrentCheck() -> Bool {
             claimIdentityCheck == check && tab == "claim"
@@ -931,6 +958,11 @@ struct NativeCouponsView: View {
             guard isCurrentCheck() else { return }
             guard nativeTicketIdentityProfileValid(profile) else {
                 throw MobileAPIError.unavailable("实名资料状态格式异常，请重新读取。")
+            }
+            if profile?["HasProfile"] as? Bool == true, profile?["IsPhoneVerified"] as? Bool == true,
+               profile?["IsIdentityDataReadable"] as? Bool == false {
+                unreadableIdentityCampaign = (check, campaign, owner)
+                return
             }
             guard nativeTicketIdentityBookingEligible(profile) else { identityNotReady = true; return }
             pendingCampaign = (campaign, token, sequence)
@@ -1002,6 +1034,8 @@ struct NativeCouponsView: View {
                     campaigns.append(campaign)
                 }
                 claimFeedback = .limitReached
+            } else if (error as? MobileAPIError)?.httpStatusCode == 409 {
+                claimFeedback = .activeHolding
             } else if couponClaimRetryDelay(for: error) != nil {
                 claimFeedback = .uncertain
             } else {
@@ -1099,6 +1133,11 @@ struct NativeCouponsView: View {
                     }
                     scanStatus = state ?? ""
                     if scanStatus != "Available" { qrImage = nil }
+                    if !checkout && (scanStatus == "Redeemed" || scanStatus == "Expired") {
+                        checkoutError = nil
+                        await loadCoupons(page: 1)
+                        return
+                    }
                     if checkout && (["Reserved", "Redeemed"].contains(scanStatus) || checkoutOrder != nil || openedOrder != nil) {
                         let orderId = checkoutOrder?["Id"] as? String ?? openedOrder
                         let suffix = orderId.flatMap { value in Int64(value).map { "&redemptionId=\($0)" } } ?? ""

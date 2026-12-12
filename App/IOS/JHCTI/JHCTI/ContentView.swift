@@ -63,9 +63,10 @@ struct ContentView: View {
     @State private var mapBackRequest = 0
     @State private var homeResetRequest = 0
     @State private var mapDetailActive = false
-    @State private var discoveryKeyword = ""
+    @State private var pendingHomeSearch: NativeHomeSearchRequest?
     @State private var homePaneDestination: HomePaneDestination?
     @State private var foldedHomePaneDestination: HomePaneDestination?
+    private let tabTitles = [0: "首页", 1: "地图", 2: "发现", 4: "我的"]
 
     var body: some View {
         GeometryReader { geometry in
@@ -130,11 +131,17 @@ struct ContentView: View {
         homePaneDestination = destination
     }
 
+    private func openDiscoverySearch(_ keyword: String) {
+        pendingHomeSearch = NativeHomeSearchRequest(keyword: keyword, principal: nativeTourismPrincipal(store.session?.accessToken))
+        clearHomePaneDestination()
+        selectedTab = 2
+    }
+
     private var compactLayout: some View {
         ZStack {
             HomeView(store: store, isVisible: selectedTab == 0, onMap: { clearHomePaneDestination(); selectedTab = 1 }, onBrowse: { clearHomePaneDestination(); selectedTab = 2 },
                      onProfile: { clearHomePaneDestination(); selectedTab = 4 }, onCouponCenter: { clearHomePaneDestination(); selectedTab = 4; couponCenterRequested = true },
-                     onSearch: { discoveryKeyword = $0; clearHomePaneDestination(); selectedTab = 2 },
+                     onSearch: openDiscoverySearch,
                      onDetailChange: { mapDetailActive = $0 },
                      onInitialLoadComplete: onInitialHomeReady, pinnedHome: false,
                      onPinnedDestination: { openHomePaneDestination($0) })
@@ -143,10 +150,8 @@ struct ContentView: View {
             ResourceView(store: store, mapMode: true, initialKeyword: "", backRequest: mapBackRequest,
                          detailActive: $mapDetailActive, mapActive: selectedTab == 1)
                 .compactTabPage(isSelected: selectedTab == 1)
-            DiscoverView(store: store, initialKeyword: discoveryKeyword, onMap: { selectedTab = 1 })
+            DiscoverView(store: store, pendingHomeSearch: $pendingHomeSearch, onMap: { selectedTab = 1 })
                 .compactTabPage(isSelected: selectedTab == 2)
-            JourneyView(store: store, onMap: { selectedTab = 1 }, onProfile: { selectedTab = 4 })
-                .compactTabPage(isSelected: selectedTab == 3)
             ProfileView(store: store, couponCenterRequested: couponCenterRequested,
                         onCouponCenterRequestHandled: { couponCenterRequested = false })
                 .compactTabPage(isSelected: selectedTab == 4)
@@ -163,7 +168,7 @@ struct ContentView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !mapDetailActive {
                 HStack(spacing: 0) {
-                    ForEach(0..<5) { index in
+                    ForEach(tabTitles.keys.sorted(), id: \.self) { index in
                         Button {
                             if index == 0 {
                                 selectedTab = 0
@@ -179,7 +184,7 @@ struct ContentView: View {
                             VStack(spacing: 3) {
                                 Image("Tab\(index * 2 + (selectedTab == index ? 1 : 0))")
                                     .resizable().scaledToFit().frame(width: 24, height: 24)
-                                Text(["首页", "地图", "发现", "行程", "我的"][index])
+                                Text(tabTitles[index, default: ""])
                                     .font(.system(size: NativeTypography.size(10)))
                             }
                             .foregroundStyle(selectedTab == index ? Brand.primary : Brand.muted)
@@ -187,7 +192,7 @@ struct ContentView: View {
                             .frame(height: 52)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(["首页", "地图", "发现", "行程", "我的"][index])
+                        .accessibilityLabel(tabTitles[index, default: ""])
                         .accessibilityAddTraits(selectedTab == index ? .isSelected : [])
                     }
                 }
@@ -202,7 +207,7 @@ struct ContentView: View {
         HStack(spacing: 0) {
             HomeView(store: store, isVisible: true, onMap: { clearHomePaneDestination(); selectedTab = 1 }, onBrowse: { clearHomePaneDestination(); selectedTab = 2 },
                      onProfile: { clearHomePaneDestination(); selectedTab = 4 }, onCouponCenter: { clearHomePaneDestination(); selectedTab = 4; couponCenterRequested = true },
-                     onSearch: { discoveryKeyword = $0; clearHomePaneDestination(); selectedTab = 2 },
+                     onSearch: openDiscoverySearch,
                      onDetailChange: { mapDetailActive = $0 }, onInitialLoadComplete: onInitialHomeReady,
                      pinnedHome: true, onPinnedDestination: { openHomePaneDestination($0) })
                 .id(homeResetRequest)
@@ -234,9 +239,7 @@ struct ContentView: View {
             ResourceView(store: store, mapMode: true, initialKeyword: "", backRequest: mapBackRequest,
                          detailActive: $mapDetailActive, mapActive: true)
         case 2:
-            DiscoverView(store: store, initialKeyword: discoveryKeyword, onMap: { selectedTab = 1 })
-        case 3:
-            JourneyView(store: store, onMap: { selectedTab = 1 }, onProfile: { selectedTab = 4 })
+            DiscoverView(store: store, pendingHomeSearch: $pendingHomeSearch, onMap: { selectedTab = 1 })
         default:
             ProfileView(store: store, couponCenterRequested: couponCenterRequested,
                         onCouponCenterRequestHandled: { couponCenterRequested = false })
@@ -286,7 +289,7 @@ struct ContentView: View {
 
     private var paneTabBar: some View {
         HStack(spacing: 0) {
-            ForEach(1..<5) { index in
+            ForEach(tabTitles.keys.filter { $0 != 0 }.sorted(), id: \.self) { index in
                 Button {
                     if index == 1 && selectedTab == 1 { mapBackRequest += 1 }
                     clearHomePaneDestination()
@@ -295,7 +298,7 @@ struct ContentView: View {
                     VStack(spacing: 3) {
                         Image("Tab\(index * 2 + (selectedTab == index && homePaneDestination == nil ? 1 : 0))")
                             .resizable().scaledToFit().frame(width: 24, height: 24)
-                        Text(["", "地图", "发现", "行程", "我的"][index])
+                        Text(tabTitles[index, default: ""])
                             .font(.system(size: NativeTypography.size(10)))
                     }
                     .foregroundStyle(selectedTab == index && homePaneDestination == nil ? Brand.primary : Brand.muted)
@@ -303,7 +306,7 @@ struct ContentView: View {
                     .frame(height: 52)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(["", "地图", "发现", "行程", "我的"][index])
+                .accessibilityLabel(tabTitles[index, default: ""])
                 .accessibilityAddTraits(selectedTab == index && homePaneDestination == nil ? .isSelected : [])
             }
         }

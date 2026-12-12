@@ -33,13 +33,18 @@ private struct SearchHistoryLoadKey: Equatable {
     let revision: Int
 }
 
+struct NativeHomeSearchRequest: Equatable {
+    private let id = UUID()
+    let keyword: String
+    let principal: String?
+}
+
 struct DiscoverView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var store: SessionStore
-    let initialKeyword: String
+    @Binding var pendingHomeSearch: NativeHomeSearchRequest?
     let onMap: () -> Void
     @State private var keyword = ""
-    @State private var handledInitialKeyword: String?
     @State private var searchedKeyword = ""
     @State private var results: [[String: Any]] = []
     @State private var resultPage = 1
@@ -259,13 +264,13 @@ struct DiscoverView: View {
                 Text(ticketAccessNotice)
             }
             .task { await loadLanding() }
-            .task(id: initialKeyword) {
-                // 深链搜索独立于服务状态和热词加载，较慢的读取不会覆盖用户随后输入的关键词。
-                guard handledInitialKeyword != initialKeyword, currentSessionPrincipal == principal else { return }
-                handledInitialKeyword = initialKeyword
-                guard !initialKeyword.isEmpty else { return }
-                keyword = initialKeyword
-                startSearch(for: initialKeyword, principal: principal)
+            .task(id: pendingHomeSearch) { [request = pendingHomeSearch] in
+                // 消费导航请求后清空，视图重建时不会把首页旧关键词提交给当前会话。
+                guard !Task.isCancelled, let request, pendingHomeSearch == request else { return }
+                pendingHomeSearch = nil
+                guard request.principal == currentSessionPrincipal else { return }
+                keyword = request.keyword
+                startSearch(for: request.keyword, principal: request.principal)
             }
             .task(id: historyLoadKey) { await loadSearchHistory(principal: historyLoadKey.principal) }
             .onChange(of: currentSessionPrincipal, initial: true) { _, principal in

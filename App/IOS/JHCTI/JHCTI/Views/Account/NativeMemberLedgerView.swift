@@ -63,6 +63,7 @@ struct NativeMemberLedgerView: View {
     @State private var balance = ""
     @State private var debt = "0"
     @State private var levelName = ""
+    @State private var levelIdentity: (id: String?, code: String?) = (nil, nil)
     @State private var benefits: [String] = []
     @State private var levelBenefitVersion: Int?
     @State private var page = 1
@@ -73,8 +74,9 @@ struct NativeMemberLedgerView: View {
     @State private var requestSequence = 0
     @State private var loadMoreTask: Task<Void, Never>?
     @State private var revision = 0
-    @State private var loadedToken = ""
+    @State private var loadedPrincipal: String?
     @State private var entryType = ""
+    @State private var appliedFilters = (entryType: "", fromDate: "", toDate: "")
     @State private var fromDate = Date()
     @State private var toDate = Date()
     @State private var includesFromDate = false
@@ -205,16 +207,11 @@ struct NativeMemberLedgerView: View {
             .background(Brand.background)
             .navigationTitle("积分与成长值").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } } }
-            .task(id: "\(store.session?.accessToken ?? "")-\(kind)-\(revision)") { await load(reset: true) }
-            .onChange(of: store.session?.accessToken) { _, token in
-                requestSequence += 1; loadMoreTask?.cancel(); loadMoreTask = nil
-                entries = []; balance = ""; debt = "0"; levelName = ""; levelBenefitVersion = nil; benefits = []; total = 0; page = 1
-                loadedToken = token ?? ""; loading = false; error = token == nil ? "请先登录文旅账号。" : nil
-            }
+            .task(id: "\(nativeTourismPrincipal(store.session?.accessToken) ?? "")-\(kind)-\(revision)") { await load(reset: true) }
             .onDisappear {
                 requestSequence += 1; loadMoreTask?.cancel(); loadMoreTask = nil
                 entries = []; balance = ""; debt = "0"; levelName = ""; levelBenefitVersion = nil; benefits = []
-                total = 0; page = 1; loadedToken = ""; loading = false; error = nil
+                total = 0; page = 1; loadedPrincipal = nil; loading = false; error = nil
             }
         }
     }
@@ -224,7 +221,7 @@ struct NativeMemberLedgerView: View {
             if kind != value {
                 requestSequence += 1; loadMoreTask?.cancel(); loadMoreTask = nil
                 loading = false; error = nil; balance = ""; debt = "0"; levelName = ""; levelBenefitVersion = nil; benefits = []
-                kind = value; entryType = ""; page = 1; entries = []; revision += 1
+                kind = value; entryType = ""; appliedFilters.entryType = ""; page = 1; entries = []; revision += 1
             }
         } label: {
             Text(title).font(.system(size: NativeTypography.size(14), weight: .semibold))
@@ -296,14 +293,15 @@ struct NativeMemberLedgerView: View {
     }
 
     @MainActor private func load(reset: Bool, pageOverride: Int? = nil) async {
-        guard let token = store.session?.accessToken, !token.isEmpty else {
-            requestSequence += 1; entries = []; balance = ""; total = 0; error = "请先登录文旅账号，再查看个人账本。"; loading = false; return
+        guard let token = store.session?.accessToken, !token.isEmpty, let expectedPrincipal = nativeTourismPrincipal(token) else {
+            requestSequence += 1; loadMoreTask?.cancel(); loadMoreTask = nil
+            entries = []; balance = ""; debt = "0"; levelName = ""; levelBenefitVersion = nil; benefits = []
+            total = 0; page = 1; loadedPrincipal = nil; failedPage = nil
+            error = "请先登录文旅账号，再查看个人账本。"; loading = false; return
         }
-        guard let expectedPrincipal = nativeTourismPrincipal(token) else {
-            requestSequence += 1; entries = []; error = "登录账号信息无效，请重新登录。"; loading = false; return
-        }
-        let target = pageOverride ?? (reset ? 1 : page + 1)
-        if loadedToken != token { entries = []; page = 1; total = 0; balance = ""; debt = "0"; loadedToken = token }
+        let sessionChanged = loadedPrincipal != expectedPrincipal
+        if sessionChanged { loadedPrincipal = expectedPrincipal; page = 1 }
+        let target = sessionChanged ? 1 : (pageOverride ?? (reset ? 1 : page + 1))
         if target == 1 { entries = []; total = 0; balance = ""; debt = "0"; levelName = ""; levelBenefitVersion = nil; benefits = [] }
         requestSequence += 1; let sequence = requestSequence; loading = true; error = nil
         failedPage = nil
@@ -312,16 +310,16 @@ struct NativeMemberLedgerView: View {
             let endpoint = kind == "points" ? "GetMyPointsLedger" : "GetMyGrowthLedger"
             var components = URLComponents()
             components.queryItems = [URLQueryItem(name: "page", value: String(target)), URLQueryItem(name: "pageSize", value: String(pageSize)),
-                URLQueryItem(name: "entryType", value: entryType),
-                URLQueryItem(name: "fromDate", value: includesFromDate ? nativeMemberLedgerDate(fromDate) : ""),
-                URLQueryItem(name: "toDate", value: includesToDate ? nativeMemberLedgerDate(toDate) : "")]
+                URLQueryItem(name: "entryType", value: appliedFilters.entryType),
+                URLQueryItem(name: "fromDate", value: appliedFilters.fromDate),
+                URLQueryItem(name: "toDate", value: appliedFilters.toDate)]
             let query = components.percentEncodedQuery ?? "page=\(target)&pageSize=\(pageSize)"
             guard let result = try await MobileAPI(store: store).get("/api/JHCTIMemberProgram/\(endpoint)?\(query)", authenticated: true,
                 expectedPrincipal: expectedPrincipal) as? [String: Any],
-                  !Task.isCancelled, store.session?.accessToken == token, requestSequence == sequence else {
+                  !Task.isCancelled, nativeTourismPrincipal(store.session?.accessToken) == expectedPrincipal, requestSequence == sequence else {
                 throw MobileAPIError.unavailable("账本回执格式异常，请刷新重试。")
             }
-            for field in ["Entries", "Page", "PageSize", "Total", "Balance", "Debt", "CurrentLevelName", "CurrentLevelCode", "CurrentLevelId", "CurrentLevelBenefitVersion", "CurrentLevelBenefits"] {
+            for field in ["Entries", "Page", "PageSize", "Total", "PreviousEntryId", "Balance", "Debt", "CurrentLevelName", "CurrentLevelCode", "CurrentLevelId", "CurrentLevelBenefitVersion", "CurrentLevelBenefits"] {
                 guard nativeMemberLedgerAliasesAreConsistent(result, field) else {
                     throw MobileAPIError.unavailable("账本分页字段别名冲突，请刷新重试。")
                 }
@@ -407,21 +405,39 @@ struct NativeMemberLedgerView: View {
                     throw MobileAPIError.unavailable("账本流水字段异常，请刷新重试。")
                 }
             }
+            let nextDebt = kind == "points" ? rawDebt ?? "0" : "0"
+            let previousEntryId = nativeMemberLedgerString(result, "PreviousEntryId")
+            if let value = nativeMemberLedgerValue(result, "PreviousEntryId"), !(value is NSNull),
+               target == 1 || previousEntryId.flatMap(Int64.init).map({ $0 > 0 }) != true {
+                throw MobileAPIError.unavailable("会员账本续页衔接编号格式异常。")
+            }
+            let nextLevelName = kind == "growth"
+                ? (nativeMemberLedgerString(result, "CurrentLevelName") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                : ""
+            let nextLevelIdentity: (id: String?, code: String?) = kind == "growth"
+                ? (nativeMemberLedgerString(result, "CurrentLevelId"), nativeMemberLedgerString(result, "CurrentLevelCode"))
+                : (nil, nil)
             if target > 1 {
                 let loadedIds = Set(entries.compactMap { nativeMemberLedgerString($0, "Id") })
                 let receivedIds = rows.compactMap { nativeMemberLedgerString($0, "Id") }
-                if target != page + 1 || rawTotal != total || receivedIds.contains(where: { loadedIds.contains($0) }) {
+                let lastEntryId = entries.last.flatMap { nativeMemberLedgerString($0, "Id") }
+                if target != page + 1 || rawTotal != total || rawBalance != balance || nextDebt != debt
+                    || (previousEntryId != nil && previousEntryId != lastEntryId)
+                    || nextLevelName != levelName || parsedLevelBenefitVersion != levelBenefitVersion
+                    || nextLevelIdentity != levelIdentity
+                    || parsedBenefits != benefits || receivedIds.contains(where: { loadedIds.contains($0) }) {
                     throw NativeMemberLedgerPageChangedError()
                 }
             }
             balance = rawBalance
-            debt = kind == "points" ? rawDebt ?? "0" : "0"
-            levelName = kind == "growth" ? (nativeMemberLedgerString(result, "CurrentLevelName") ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
-            levelBenefitVersion = kind == "growth" ? parsedLevelBenefitVersion : nil
-            benefits = kind == "growth" ? parsedBenefits : []
+            debt = nextDebt
+            levelName = nextLevelName
+            levelIdentity = nextLevelIdentity
+            levelBenefitVersion = parsedLevelBenefitVersion
+            benefits = parsedBenefits
             entries = target == 1 ? rows : entries + rows; total = rawTotal; page = target; failedPage = nil
         } catch {
-            if !Task.isCancelled, store.session?.accessToken == token, requestSequence == sequence {
+            if !Task.isCancelled, nativeTourismPrincipal(store.session?.accessToken) == expectedPrincipal, requestSequence == sequence {
                 if target > 1, error is NativeMemberLedgerPageChangedError {
                     entries = []; balance = ""; debt = "0"; total = 0; page = 1
                     levelName = ""; levelBenefitVersion = nil; benefits = []
@@ -433,7 +449,7 @@ struct NativeMemberLedgerView: View {
             }
         }
         if requestSequence == sequence, !Task.isCancelled { loading = false }
-        if recoverFirstPage, !Task.isCancelled, store.session?.accessToken == token {
+        if recoverFirstPage, !Task.isCancelled, nativeTourismPrincipal(store.session?.accessToken) == expectedPrincipal {
             await load(reset: true)
         }
     }
@@ -443,6 +459,8 @@ struct NativeMemberLedgerView: View {
             error = "开始日期不能晚于结束日期。"
             return
         }
+        appliedFilters = (entryType, includesFromDate ? nativeMemberLedgerDate(fromDate) : "",
+                          includesToDate ? nativeMemberLedgerDate(toDate) : "")
         requestSequence += 1; loadMoreTask?.cancel(); loadMoreTask = nil
         page = 1; entries = []; total = 0
         Task { await load(reset: true) }

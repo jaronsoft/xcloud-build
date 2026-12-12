@@ -13,6 +13,8 @@ enum HomePaneDestination {
 }
 struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let store: SessionStore
     let isVisible: Bool
     let onMap: () -> Void
@@ -59,6 +61,11 @@ struct HomeView: View {
     @State var initialLoadCompleted = false
     @State private var bannerIndex = 0
     @State private var bannerManualPauseUntil = Date.distantPast
+    @State private var bannerAutoplayOverride: Bool?
+
+    private var bannerAutoplayEnabled: Bool {
+        !voiceOverEnabled && (bannerAutoplayOverride ?? !reduceMotion)
+    }
 
     private var banner: [String: Any]? {
         components.first { ($0["ComponentType"] as? String)?.lowercased() == "banner" }
@@ -135,9 +142,9 @@ struct HomeView: View {
         else { bannerTravelRouteID = id }
     }
 
-    private func openBannerTarget() {
-        let targetPathField = slide.map { consistentHomeStringField($0, upperKey: "TargetPath", lowerKey: "targetPath") }
-        guard targetPathField?.isValid == true, let rawTarget = targetPathField?.value,
+    private func openBannerTarget(_ slide: [String: Any]) {
+        let targetPathField = consistentHomeStringField(slide, upperKey: "TargetPath", lowerKey: "targetPath")
+        guard targetPathField.isValid, let rawTarget = targetPathField.value,
               let destination = NativeHomeBannerDestination(rawPath: rawTarget) else { return }
         switch destination.path {
         case "/pages/map/index": onMap()
@@ -292,38 +299,41 @@ struct HomeView: View {
         }
     }
 
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 10) {
-                    hero
-                    StatusView(loading: loading, error: error) { revision += 1 }
-                        .padding(.horizontal, 16)
-                    if !loading && (error == nil || !components.isEmpty || !catalogs.isEmpty || !fallbackShortcutIndices.isEmpty) {
-                        NativeHomeSectionList(
-                            store: store,
-                            showsShortcuts: quickEntriesConfigured ? !quickEntryItems.isEmpty : !fallbackShortcutIndices.isEmpty,
-                            shortcutOrder: quickEntryItems.compactMap {
-                                $0["SortOrder"] as? Int ?? $0["sortOrder"] as? Int
-                            }.min(),
-                            shortcutContent: AnyView(shortcutGrid),
-                            operationComponents: operationComponents,
-                            configuredOrder: configuredOrder,
-                            catalogs: catalogs,
-                            featuredTitle: featuredTitle,
-                            featuredRows: featured,
-                            featuredSortOrder: featuredSortOrder,
-                            moduleRows: moduleRows,
-                            moduleErrors: moduleErrors,
-                            serviceStatusClock: serviceStatusClock,
-                            onBrowse: onBrowse,
-                            onOpenRecommendation: openRecommendation,
-                            onRetry: { revision += 1 }
-                        )
-                    }
+    private var homeContent: some View {
+        ScrollView {
+            VStack(spacing: 10) {
+                hero
+                StatusView(loading: loading, error: error) { revision += 1 }
+                    .padding(.horizontal, 16)
+                if !loading && (error == nil || !components.isEmpty || !catalogs.isEmpty || !fallbackShortcutIndices.isEmpty) {
+                    NativeHomeSectionList(
+                        store: store,
+                        showsShortcuts: quickEntriesConfigured ? !quickEntryItems.isEmpty : !fallbackShortcutIndices.isEmpty,
+                        shortcutOrder: quickEntryItems.compactMap {
+                            $0["SortOrder"] as? Int ?? $0["sortOrder"] as? Int
+                        }.min(),
+                        shortcutContent: AnyView(shortcutGrid),
+                        operationComponents: operationComponents,
+                        configuredOrder: configuredOrder,
+                        catalogs: catalogs,
+                        featuredTitle: featuredTitle,
+                        featuredRows: featured,
+                        featuredSortOrder: featuredSortOrder,
+                        moduleRows: moduleRows,
+                        moduleErrors: moduleErrors,
+                        serviceStatusClock: serviceStatusClock,
+                        onBrowse: onBrowse,
+                        onOpenRecommendation: openRecommendation,
+                        onRetry: { revision += 1 }
+                    )
                 }
-                .padding(.bottom, 20)
             }
+            .padding(.bottom, 20)
+        }
+    }
+
+    private var homeWithRefreshAndPlayback: some View {
+        homeContent
             .background(Brand.background)
             .alert("提示", isPresented: Binding(
                 get: { quickEntryNotice != nil }, set: { if !$0 { quickEntryNotice = nil } }
@@ -364,23 +374,31 @@ struct HomeView: View {
                 clearExpiredHomeLayout()
                 revision += 1
             }
-            .task(id: "\(bannerSlides.count)-\(bannerDesign?["AutoPlay"] as? Bool ?? false)-\(bannerDesign?["IntervalSeconds"] as? Int ?? 5)-\(bannerDesign?["Loop"] as? Bool ?? true)-\(bannerIndex)-\(bannerManualPauseUntil.timeIntervalSince1970)-\(scenePhase)-\(isVisible)") {
+            .onChange(of: bannerSlides.count) { _, count in
+                if bannerIndex >= count { bannerIndex = 0 }
+            }
+            .task(id: "\(bannerSlides.count)-\(bannerDesign?["AutoPlay"] as? Bool ?? false)-\(bannerDesign?["IntervalSeconds"] as? Int ?? 5)-\(bannerDesign?["Loop"] as? Bool ?? true)-\(bannerIndex)-\(bannerManualPauseUntil.timeIntervalSince1970)-\(scenePhase)-\(isVisible)-\(bannerAutoplayEnabled)") {
                 guard bannerSlides.count > 1,
                       scenePhase == .active,
                       isVisible,
+                      bannerAutoplayEnabled,
                       bannerDesign?["AutoPlay"] as? Bool == true else { return }
                 let interval = min(10, max(3, bannerDesign?["IntervalSeconds"] as? Int ?? 5))
                 let loops = bannerDesign?["Loop"] as? Bool ?? true
-                let pauseRemaining = bannerManualPauseUntil.timeIntervalSinceNow
-                if pauseRemaining > 0 { try? await Task.sleep(for: .seconds(pauseRemaining)) }
-                while !Task.isCancelled {
-                    if !loops && bannerIndex >= bannerSlides.count - 1 { return }
-                    try? await Task.sleep(for: .seconds(interval))
-                    guard !Task.isCancelled else { return }
-                    if bannerIndex + 1 < bannerSlides.count { bannerIndex += 1 }
-                    else if loops { bannerIndex = 0 }
-                }
+                guard loops || bannerIndex < bannerSlides.count - 1 else { return }
+                let currentIndex = bannerIndex
+                let slideCount = bannerSlides.count
+                let pauseRemaining = max(0, bannerManualPauseUntil.timeIntervalSinceNow)
+                do { try await Task.sleep(for: .seconds(pauseRemaining + Double(interval))) } catch { return }
+                guard !Task.isCancelled, bannerAutoplayEnabled, bannerIndex == currentIndex,
+                      bannerSlides.count == slideCount else { return }
+                bannerIndex = (currentIndex + 1) % slideCount
             }
+    }
+
+    var body: some View {
+        NavigationStack {
+            homeWithRefreshAndPlayback
             .navigationDestination(isPresented: Binding(
                 get: { shortcutCatalog != nil },
                 set: { if !$0 { shortcutCatalog = nil } }
@@ -456,8 +474,14 @@ struct HomeView: View {
             overlay: bannerOverlaySlide,
             bannerSlides: bannerSlides,
             bannerDesign: bannerDesign,
+            voiceOverEnabled: voiceOverEnabled,
             bannerIndex: $bannerIndex,
             bannerManualPauseUntil: $bannerManualPauseUntil,
+            bannerAutoplayEnabled: bannerAutoplayEnabled,
+            onBannerAutoplayToggle: {
+                bannerAutoplayOverride = !bannerAutoplayEnabled
+                bannerManualPauseUntil = .distantPast
+            },
             search: $search,
             onSearch: onSearch,
             onBannerTap: openBannerTarget

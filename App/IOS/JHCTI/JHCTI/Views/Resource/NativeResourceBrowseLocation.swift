@@ -6,24 +6,18 @@ final class NearbyLocator: NSObject, ObservableObject, @preconcurrency CLLocatio
     @Published var location: CLLocation?
     @Published var message: String?
     @Published var busy = false
-    private let manager = CLLocationManager()
-    private var timeout: Timer?
+    private var manager = CLLocationManager()
+    private var timeout: Task<Void, Never>?
     private var fixRequested = false
     private var requestedAt = Date.distantPast
 
-    override init() {
-        super.init()
-        manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
-    }
-
     func locate() {
         guard !busy else { return }
+        manager.delegate = nil
+        manager = CLLocationManager()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
         busy = true; location = nil; message = nil; fixRequested = false
-        timeout?.invalidate()
-        timeout = Timer.scheduledTimer(withTimeInterval: 20, repeats: false) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.finish("定位响应超时，请检查设备定位服务和网络后重试。") }
-        }
         switch manager.authorizationStatus {
         case .notDetermined: manager.requestWhenInUseAuthorization()
         case .authorizedAlways, .authorizedWhenInUse: requestFix()
@@ -34,7 +28,8 @@ final class NearbyLocator: NSObject, ObservableObject, @preconcurrency CLLocatio
 
     func expire(_ message: String? = nil) {
         manager.stopUpdatingLocation()
-        timeout?.invalidate(); timeout = nil
+        manager.delegate = nil
+        timeout?.cancel(); timeout = nil
         fixRequested = false
         busy = false
         location = nil
@@ -53,11 +48,16 @@ final class NearbyLocator: NSObject, ObservableObject, @preconcurrency CLLocatio
         guard busy, !fixRequested else { return }
         fixRequested = true
         requestedAt = Date()
+        timeout = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.finish("定位响应超时，请检查设备定位服务和网络后重试。")
+        }
         manager.requestLocation()
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        guard busy else { return }
+        guard manager === self.manager, busy else { return }
         if manager.authorizationStatus == .authorizedAlways || manager.authorizationStatus == .authorizedWhenInUse {
             requestFix()
         } else if manager.authorizationStatus == .denied || manager.authorizationStatus == .restricted {
@@ -67,13 +67,14 @@ final class NearbyLocator: NSObject, ObservableObject, @preconcurrency CLLocatio
 
     private func finish(_ error: String?) {
         manager.stopUpdatingLocation()
-        timeout?.invalidate(); timeout = nil
+        manager.delegate = nil
+        timeout?.cancel(); timeout = nil
         busy = false
         message = error
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard busy else { return }
+        guard manager === self.manager, busy else { return }
         let now = Date().timeIntervalSince1970
         let usable = locations.filter {
             nativeMapLocationUsable(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude,
@@ -89,7 +90,7 @@ final class NearbyLocator: NSObject, ObservableObject, @preconcurrency CLLocatio
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        guard busy else { return }
+        guard manager === self.manager, busy else { return }
         finish("暂时无法获取当前位置，请检查定位服务后重试。")
     }
 }
