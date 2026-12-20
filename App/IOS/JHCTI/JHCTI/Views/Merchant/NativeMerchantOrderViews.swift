@@ -43,7 +43,7 @@ struct NativeMerchantOrdersView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("仅显示当前商户授权范围内的订单商品；履约权限和订单归属由服务端再次校验。")
                     .font(.caption).foregroundStyle(Brand.muted)
-                if !initialOrderNo.isEmpty { Text("当前通知关联订单：\(initialOrderNo)").font(.caption).foregroundStyle(Brand.primary) }
+                if !initialOrderNo.isEmpty { CopyOrderNumber(initialOrderNo, prefix: "当前通知关联订单 ") }
                 Button("核对物流补录") { openTracking(.recovery) }
                     .buttonStyle(.bordered).disabled(!submittingRow.isEmpty || digitalCodeBusy)
                 VStack(alignment: .leading, spacing: 9) {
@@ -167,7 +167,7 @@ struct NativeMerchantOrdersView: View {
         let amount = (row["LineAmount"] ?? row["lineAmount"]) as? NSNumber
         let orderLabel = (row["SubOrderNo"] ?? row["subOrderNo"] ?? row["OrderNo"] ?? row["orderNo"]) as? String ?? "订单号未知"
         return VStack(alignment: .leading, spacing: 8) {
-            HStack { Text(orderLabel).font(.subheadline.weight(.semibold)); Spacer(); Text(statusLabel(rowStatus)).font(.caption).foregroundStyle(Brand.primary) }
+            HStack { CopyOrderNumber(orderLabel); Spacer(); Text(statusLabel(rowStatus)).font(.caption).foregroundStyle(Brand.primary) }
             Text((row["ProductName"] ?? row["productName"]) as? String ?? "商品名称未知").font(.system(size: NativeTypography.size(16), weight: .semibold))
             Text("规格 \((row["SkuCode"] ?? row["skuCode"]) as? String ?? "默认规格") · 数量 \(Self.string(row["Quantity"] ?? row["quantity"] ?? 0)) · \((row["StoreName"] ?? row["storeName"]) as? String ?? "未指定门店")")
                 .font(.caption).foregroundStyle(Brand.muted)
@@ -224,7 +224,7 @@ struct NativeMerchantOrdersView: View {
                     Button("已人工核对") { confirmingFulfillmentRelease = true }
                 case let .pending(attempt):
                     let reference = attempt.merchantOrderID == "0" ? attempt.orderID : attempt.merchantOrderID
-                    Text("\(attempt.kind.title)待核对 · 订单 \(reference)").fontWeight(.semibold)
+                    CopyOrderNumber(reference, prefix: "\(attempt.kind.title)待核对 · 订单 ")
                     Button("查询原订单履约") { Task { await verifyFulfillment(release: false) } }
                     if fulfillmentRecovery.canRelease {
                         Button("已人工核对") { confirmingFulfillmentRelease = true }

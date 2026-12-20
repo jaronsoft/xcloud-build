@@ -66,6 +66,13 @@ private struct NativeSupportTicketAttempt: NativeMerchantRecoveryRecord {
 
 struct NativeSupportTicketsView: View {
     @ObservedObject var store: SessionStore
+    var orderOwner: String? = nil
+    var orderNumber = ""
+    var orderSummary = ""
+    var initialTicketId: String? = nil
+    @State private var orderInfo = ""
+    private var suffix: String { orderInfo.isEmpty ? "" : "\n\n" + orderInfo }
+    private var contentLimit: Int { 4000 - suffix.utf16.count }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var rows: [[String: Any]] = []
@@ -140,7 +147,7 @@ struct NativeSupportTicketsView: View {
                     Button(mode == .list ? "关闭" : "返回") {
                         cancelCreateWork()
                         cancelReplyWork()
-                        if mode == .list {
+                        if mode == .list || orderOwner != nil {
                             uploadTask?.cancel()
                             detailTask?.cancel()
                             writeSequence += 1
@@ -252,7 +259,18 @@ struct NativeSupportTicketsView: View {
             photoPickerPrincipal = nil; photoPickerTicketId = nil
             previewAttachment = nil; previewImage = nil; previewLoading = false
             error = nil
-            refreshCreateRecovery()
+            orderInfo = ""
+            let recovery = refreshCreateRecovery()
+            if let initialTicketId, principal != nil, principal == orderOwner {
+                await openDetail(["Id": initialTicketId])
+                return
+            }
+            if recovery == .ready, principal != nil, principal == orderOwner, !orderSummary.isEmpty {
+                category = "Order"
+                title = "订单咨询 " + orderNumber
+                orderInfo = orderSummary
+                mode = .create
+            }
             guard token != nil else { error = "请先登录文旅账号，再提交问题或查看处理进度。"; return }
             await load(reset: true)
         }
@@ -333,6 +351,9 @@ struct NativeSupportTicketsView: View {
                     ForEach(categories, id: \.self) { Text(categoryName($0)).tag($0) }
                 }
             }
+            if !orderInfo.isEmpty {
+                Section("以下信息将随问题发送给客服") { Text(orderInfo).font(.subheadline) }
+            }
             Section("问题内容") {
                 TextField("请简要描述遇到的问题", text: $title)
                     .textInputAutocapitalization(.never)
@@ -344,10 +365,10 @@ struct NativeSupportTicketsView: View {
                     .foregroundStyle(Brand.muted).frame(maxWidth: .infinity, alignment: .trailing)
                 TextEditor(text: $content).frame(minHeight: 170)
                     .onChange(of: content) { _, value in
-                        let limited = nativeLimitUtf16Text(value, maximum: 4000)
+                        let limited = nativeLimitUtf16Text(value, maximum: contentLimit)
                         if limited != value { content = limited }
                     }
-                Text("\(content.utf16.count)/4000").font(.system(size: NativeTypography.size(12)))
+                Text("\(content.utf16.count)/\(contentLimit)").font(.system(size: NativeTypography.size(12)))
                     .foregroundStyle(Brand.muted).frame(maxWidth: .infinity, alignment: .trailing)
                 Text("请说明问题发生经过，避免填写银行卡密码等敏感信息。图片为选填，每条最多 8 张、单张不超过 5 MB。")
                     .font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.muted)
@@ -598,6 +619,7 @@ struct NativeSupportTicketsView: View {
                 let cleared = ticketStorage(for: expectedPrincipal)?.clear(.pending(attempt)) == true
                 refreshCreateRecovery()
                 createNotice = cleared ? nil : "已找到原工单，但未能清除待核对记录。"
+                orderInfo = ""
                 title = ""; content = ""; category = "Other"; ticketAttachments = []
                 refreshListAfterWrite = true
                 await openDetail(["Id": ticketID])
@@ -619,7 +641,7 @@ struct NativeSupportTicketsView: View {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty, cleanTitle.utf16.count <= 160,
-              !cleanContent.isEmpty, cleanContent.utf16.count <= 4000 else {
+              !cleanContent.isEmpty, cleanContent.utf16.count <= contentLimit else {
             error = "请填写问题标题和详细描述，标题最多 160 字、描述最多 4000 字。"; return
         }
         writeSequence += 1
@@ -645,7 +667,7 @@ struct NativeSupportTicketsView: View {
         defer { if writeID == writeSequence { submitting = false } }
         do {
             let value = try await MobileAPI(store: store).post("/api/JHCTISupportTicket/CreateMyTicket",
-                body: ["Category": category, "Title": cleanTitle, "Content": cleanContent,
+                body: ["Category": category, "Title": cleanTitle, "Content": cleanContent + suffix,
                        "Attachments": ticketAttachments, "IdempotencyKey": attempt.key],
                 authenticated: true, expectedPrincipal: principal, canRefresh: false, requireExplicitResponse: true)
             guard ticketWriteIsCurrent(principal, writeID) else { return }

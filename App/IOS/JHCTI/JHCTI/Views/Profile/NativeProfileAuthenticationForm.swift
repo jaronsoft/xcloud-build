@@ -51,6 +51,7 @@ struct NativeProfileAuthenticationForm: View {
                 .background(Brand.background, in: RoundedRectangle(cornerRadius: 8))
                 .disabled(busy || sendingPhoneCode)
                 .onChange(of: phone) { _, value in
+                    error = nil
                     if value.unicodeScalars.count > 11 { phone = String(value.unicodeScalars.prefix(11)) }
                 }
             if smsMode || recoveryMode {
@@ -63,6 +64,7 @@ struct NativeProfileAuthenticationForm: View {
                             .background(Brand.background, in: RoundedRectangle(cornerRadius: 8))
                             .disabled(busy || sendingPhoneCode)
                             .onChange(of: captchaAnswer) { _, value in
+                                error = nil
                                 if value.unicodeScalars.count > 8 { captchaAnswer = String(value.unicodeScalars.prefix(8)) }
                             }
                         Button(action: onLoadCaptcha) {
@@ -81,6 +83,7 @@ struct NativeProfileAuthenticationForm: View {
                         .background(Brand.background, in: RoundedRectangle(cornerRadius: 8))
                         .disabled(busy || sendingPhoneCode)
                         .onChange(of: smsCode) { _, value in
+                            error = nil
                             if value.unicodeScalars.count > 6 { smsCode = String(value.unicodeScalars.prefix(6)) }
                         }
                     Button(action: onSendPhoneCode) {
@@ -99,6 +102,7 @@ struct NativeProfileAuthenticationForm: View {
                         .padding(12).background(Brand.background, in: RoundedRectangle(cornerRadius: 8))
                         .disabled(busy || sendingPhoneCode)
                         .onChange(of: recoveryPassword) { _, value in
+                            error = nil
                             if value.unicodeScalars.count > 128 { recoveryPassword = String(value.unicodeScalars.prefix(128)) }
                         }
                     SecureField("确认新密码", text: $recoveryPasswordConfirm)
@@ -106,6 +110,7 @@ struct NativeProfileAuthenticationForm: View {
                         .padding(12).background(Brand.background, in: RoundedRectangle(cornerRadius: 8))
                         .disabled(busy || sendingPhoneCode)
                         .onChange(of: recoveryPasswordConfirm) { _, value in
+                            error = nil
                             if value.unicodeScalars.count > 128 { recoveryPasswordConfirm = String(value.unicodeScalars.prefix(128)) }
                         }
                 }
@@ -116,6 +121,7 @@ struct NativeProfileAuthenticationForm: View {
                     .background(Brand.background, in: RoundedRectangle(cornerRadius: 8))
                     .disabled(busy || sendingPhoneCode)
                     .onChange(of: password) { _, value in
+                        error = nil
                         if value.unicodeScalars.count > 128 { password = String(value.unicodeScalars.prefix(128)) }
                     }
             }

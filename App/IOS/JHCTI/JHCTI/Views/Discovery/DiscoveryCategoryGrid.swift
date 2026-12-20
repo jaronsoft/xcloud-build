@@ -47,7 +47,7 @@ struct DiscoveryCategoryGrid: View {
                 Text("按兴趣探索本地服务").font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.muted)
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 16) {
-                ForEach(DiscoveryCategory.all) { category in
+                ForEach(DiscoveryCategory.all.filter { accessStates[$0.id] == .open }) { category in
                     if let module = category.module {
                         NavigationLink { CatalogView(store: store, module: module) } label: {
                             categoryCard(category)

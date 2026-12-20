@@ -8,6 +8,7 @@ struct NativeCommerceOrdersView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @State private var showTradePaymentPage = false
+    @State private var onsiteOpen = false
     @State private var rows: [[String: Any]] = []
     @State private var selectedOrder: [String: Any]?
     @State private var status = ""
@@ -121,6 +122,9 @@ struct NativeCommerceOrdersView: View {
 
     private var orderList: some View {
         VStack(spacing: 0) {
+            Button("消费券现场订单 ›") { onsiteOpen = true }
+                .padding(.vertical, 10)
+                .sheet(isPresented: $onsiteOpen) { NativeBillsView(store: store, onsite: true) }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 7) {
                     ForEach(filters, id: \.0) { filter in
@@ -164,7 +168,7 @@ struct NativeCommerceOrdersView: View {
         return Button { openOrder(id: orderId) } label: {
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
-                    Text(order["OrderNo"] as? String ?? "商城订单").font(.system(size: NativeTypography.size(14), weight: .semibold))
+                    CopyOrderNumber(order["OrderNo"] as? String ?? "")
                     Spacer()
                     Text(orderStatus(order["Status"] as? String ?? ""))
                         .font(.system(size: NativeTypography.size(14), weight: .semibold)).foregroundStyle(Brand.primary)
@@ -189,7 +193,7 @@ struct NativeCommerceOrdersView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(order["OrderNo"] as? String ?? "商城订单").font(.system(size: NativeTypography.size(18), weight: .bold))
+                    CopyOrderNumber(order["OrderNo"] as? String ?? "")
                     Text("状态：\(orderStatus(order["Status"] as? String ?? ""))")
                     Text("实付：\(order["Currency"] as? String ?? "CNY") \(money(order["PayableAmount"]))")
                 }.font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.ink).padding(14).frame(maxWidth: .infinity, alignment: .leading)

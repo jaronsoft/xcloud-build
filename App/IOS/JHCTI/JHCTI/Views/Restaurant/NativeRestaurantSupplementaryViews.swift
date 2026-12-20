@@ -314,7 +314,7 @@ private struct RestaurantPackageVerificationView: View {
                 Section("核销成功") {
                     Text("套餐：\(receipt.packageName)")
                     Text("该凭证对应的整套套餐已一次性核销。")
-                    Text("订单号：\(receipt.orderNo)")
+                    CopyOrderNumber(receipt.orderNo)
                     Text("完成时间：\(receipt.redeemedAt)")
                 }
             }

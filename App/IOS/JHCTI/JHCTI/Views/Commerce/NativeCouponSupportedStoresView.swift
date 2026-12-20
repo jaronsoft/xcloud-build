@@ -146,7 +146,7 @@ struct NativeCouponSupportedStoresView: View {
             }
             LazyVStack(spacing: 10) {
                 ForEach(current?.stores ?? []) { location in
-                    SupportedCouponStoreCard(store: store, location: location)
+                    SupportedCouponStoreCard(location: location)
                 }
             }
             if loading { ProgressView("正在加载支持门店…").frame(maxWidth: .infinity).padding(16) }
@@ -241,32 +241,15 @@ struct NativeCouponSupportedStoresView: View {
     }
 }
 
-private struct SupportedCouponMapPlace: Identifiable {
-    let id: String
-    let name: String
-    let address: String
-    let latitude: Double
-    let longitude: Double
-}
-
 private struct SupportedCouponStoreCard: View {
     @Environment(\.openURL) private var openURL
-    let store: SessionStore
     let location: SupportedCouponStore
 
-    @State private var searchState = "idle"
-    @State private var places = [SupportedCouponMapPlace]()
-    @State private var searchTerm = ""
-    @State private var searchTerms = [String]()
-    @State private var searchRevision = 0
     @State private var copied = false
+    @State private var navigationFailed = false
 
-    private var terms: [String] {
-        let values = [location.name, location.address ?? ""].map {
-            String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
-        }.filter { !$0.isEmpty }
-        var seen = Set<String>()
-        return values.filter { seen.insert($0).inserted }
+    private var address: String {
+        location.address?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
     private var coordinate: (latitude: Double, longitude: Double)? {
@@ -276,11 +259,6 @@ private struct SupportedCouponStoreCard: View {
               let point = MapCoordinate.wgs84(latitude: latitude, longitude: longitude, system: system),
               point.latitude != 0 || point.longitude != 0 else { return nil }
         return (point.latitude, point.longitude)
-    }
-
-    private var mapSearchKeyword: String {
-        let address = location.address?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return address.isEmpty ? "\(location.name) 扬州市江都区" : address
     }
 
     var body: some View {
@@ -294,56 +272,26 @@ private struct SupportedCouponStoreCard: View {
             if location.merchantName != location.name {
                 Text(location.merchantName).font(.caption).foregroundStyle(Brand.muted)
             }
-            Button {
-                if let point = coordinate, openMap(latitude: point.latitude, longitude: point.longitude, name: location.name) {
-                    return
-                }
-                if searchState == "ready" || searchState == "empty" || searchState == "error" { searchState = "idle" }
-                else { searchTerms = terms; searchRevision += 1 }
-            } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(location.address?.isEmpty == false ? location.address ?? "" : "地址暂未公布")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(coordinate == nil ? "地图搜索" : "去导航")
-                }
-                .font(.caption).foregroundStyle(Brand.primary).frame(minHeight: 44)
-            }
-            .buttonStyle(.plain).disabled(searchState == "loading")
-            .accessibilityLabel("\(coordinate == nil ? "在地图搜索" : "导航到")\(location.name)")
-            if searchState == "loading" { ProgressView("正在搜索地图…").font(.caption) }
-            if searchState == "empty" {
-                Text("地图暂未找到匹配地点。").font(.caption).foregroundStyle(Brand.muted)
-            }
-            if searchState == "error" {
-                Text("地图搜索暂时不可用。").font(.caption).foregroundStyle(.red)
-            }
-            if searchState == "ready" {
-                Text("请选择匹配的地点").font(.caption.weight(.semibold))
-                ForEach(places) { place in
-                    Button {
-                        if !openMap(latitude: place.latitude, longitude: place.longitude, name: place.name) {
-                            searchState = "error"
-                        }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(place.name)
-                            if !place.address.isEmpty { Text(place.address).font(.caption2).foregroundStyle(Brand.muted) }
-                        }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    }.buttonStyle(.plain).foregroundStyle(Brand.primary)
-                }
-            }
-            if searchState != "idle" && searchState != "loading" {
-                HStack(spacing: 12) {
-                    if searchState == "error" { Button("重试") { searchTerms = terms; searchRevision += 1 } }
-                    if searchState == "error" || searchState == "empty", let url = mapURL(query: mapSearchKeyword) {
-                        Link("在 Apple 地图搜索", destination: url)
+            if let point = coordinate {
+                Button {
+                    navigationFailed = !openMap(latitude: point.latitude, longitude: point.longitude, name: location.name)
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(address.isEmpty ? "地址暂未公布" : address)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("去导航")
                     }
-                    if searchState == "ready", terms.count > 1, searchTerm != terms[1] {
-                        Button("按地址搜索") { searchTerms = [terms[1]]; searchRevision += 1 }
-                    }
-                }.font(.caption).buttonStyle(.borderless)
+                    .font(.caption).foregroundStyle(Brand.primary).frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("导航到\(location.name)")
+                if navigationFailed {
+                    Text("暂时无法打开地图，请稍后重试。").font(.caption).foregroundStyle(.red)
+                }
+            } else {
+                Text(address.isEmpty ? "地址暂未公布" : address).font(.caption).foregroundStyle(Brand.muted)
             }
-            Button(location.address?.isEmpty == false ? "复制地址" : "复制门店名") { copyAddress() }
+            Button(address.isEmpty ? "复制门店名" : "复制地址") { copyAddress() }
                 .font(.caption).buttonStyle(.borderless)
             if copied { Text("已复制").font(.caption2).foregroundStyle(Brand.primary) }
         }
@@ -351,10 +299,6 @@ private struct SupportedCouponStoreCard: View {
         .padding(14)
         .background(location.canRedeem == false ? Color(uiColor: .secondarySystemBackground) : Color.white,
                     in: RoundedRectangle(cornerRadius: 14))
-        .task(id: searchRevision) {
-            guard searchRevision > 0 else { return }
-            await searchMap(searchTerms)
-        }
     }
 
     private func openMap(latitude: Double, longitude: Double, name: String) -> Bool {
@@ -376,41 +320,8 @@ private struct SupportedCouponStoreCard: View {
     }
 
     private func copyAddress() {
-        UIPasteboard.general.string = location.address?.isEmpty == false ? location.address : location.name
+        UIPasteboard.general.string = address.isEmpty ? location.name : address
         copied = true
     }
 
-    @MainActor private func searchMap(_ keywords: [String]) async {
-        guard !keywords.isEmpty else { return }
-        searchState = "loading"; places = []
-        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=?+#"))
-        do {
-            for term in keywords {
-                guard let encoded = term.addingPercentEncoding(withAllowedCharacters: allowed) else { continue }
-                let path = "/api/JHCTIMap/SearchPublicPois?facilityType=Other&southLatitude=32.28&northLatitude=32.82" +
-                    "&westLongitude=119.40&eastLongitude=119.93&keyword=\(encoded)"
-                guard let response = try await MobileAPI(store: store).get(path, timeoutInterval: 12) as? [[String: Any]] else {
-                    throw SupportedCouponStoresError.invalidResponse
-                }
-                guard !Task.isCancelled else { return }
-                let candidates = response.enumerated().compactMap { index, row -> SupportedCouponMapPlace? in
-                    guard let name = row["Name"] as? String, !name.isEmpty,
-                          let latitude = row["Latitude"] as? Double,
-                          let longitude = row["Longitude"] as? Double,
-                          let system = row["CoordinateSystem"] as? String,
-                          let point = MapCoordinate.wgs84(latitude: latitude, longitude: longitude, system: system),
-                          point.latitude != 0 || point.longitude != 0 else { return nil }
-                    return SupportedCouponMapPlace(id: "\(index)-\(name)", name: name,
-                                                   address: row["Address"] as? String ?? "",
-                                                   latitude: point.latitude, longitude: point.longitude)
-                }.prefix(5)
-                if !candidates.isEmpty {
-                    places = Array(candidates); searchTerm = term; searchState = "ready"; return
-                }
-            }
-            searchState = "empty"
-        } catch {
-            if !Task.isCancelled { searchState = "error" }
-        }
-    }
 }

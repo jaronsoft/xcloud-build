@@ -48,6 +48,7 @@ struct NativeProfileIdentitySection: View {
     }
 }
 struct NativeProfileWorkAccessSection: View {
+    let store: SessionStore
     let workAccess: [String]
     let onSelect: (String) -> Void
 
@@ -59,26 +60,47 @@ struct NativeProfileWorkAccessSection: View {
                 .font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.muted)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 6)], alignment: .leading, spacing: 6) {
                 ForEach(workAccess, id: \.self) { title in
-                    Button { onSelect(title) } label: {
-                        Text(title)
-                            .font(.system(size: NativeTypography.size(13), weight: .medium))
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity, minHeight: 40)
-                            .padding(.horizontal, 6).padding(.vertical, 5)
-                            .background(Brand.primary, in: RoundedRectangle(cornerRadius: 7))
+                    switch title {
+                    case "商户工作台":
+                        NavigationLink {
+                            MerchantWorkbenchView(store: store)
+                        } label: {
+                            accessLabel(title)
+                        }
+                        .buttonStyle(.plain)
+                    case "平台消费券核销":
+                        NavigationLink {
+                            NativeCouponVerificationView(store: store)
+                        } label: {
+                            accessLabel(title)
+                        }
+                        .buttonStyle(.plain)
+                    default:
+                        Button { onSelect(title) } label: { accessLabel(title) }
+                            .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
         .padding(13).frame(maxWidth: .infinity, alignment: .leading)
         .background(.white, in: RoundedRectangle(cornerRadius: 11))
     }
+
+    private func accessLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: NativeTypography.size(13), weight: .medium))
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .padding(.horizontal, 6).padding(.vertical, 5)
+            .background(Brand.primary, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(RoundedRectangle(cornerRadius: 7))
+    }
 }
 
 struct NativeProfileCommonServicesSection: View {
+    let ticketBookingOpen: Bool
     let hasSession: Bool
     let onSelect: (String) -> Void
     let onShowAll: () -> Void
@@ -87,14 +109,18 @@ struct NativeProfileCommonServicesSection: View {
         VStack(alignment: .leading, spacing: 11) {
             NativeProfileCategoryHeading(title: "常用服务", icon: "square.grid.2x2", secondary: true)
             HStack(spacing: 6) {
-                service("我的订单", note: "商城与预订")
-                service("我的票券", note: "门票与凭证")
+                service("我的订单", note: "商城与消费券")
+                if ticketBookingOpen { service("我的票券", note: "门票与凭证") }
+            }
+            HStack(spacing: 6) {
+                service("我的账单", note: "付款与退款")
                 if hasSession {
                     service("我的优惠", note: "优惠券与消费券")
                 } else {
                     service("消费券", note: "领券与券包")
                 }
             }
+            service("客服与反馈", note: "提交问题 · 我的工单")
             Button(action: onShowAll) {
                 HStack {
                     Text("全部服务").fontWeight(.semibold)

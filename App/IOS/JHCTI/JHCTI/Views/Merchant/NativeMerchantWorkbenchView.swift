@@ -2,6 +2,9 @@ import SwiftUI
 import UIKit
 
 struct MerchantWorkbenchView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var ticketOpen = false
+    @State private var hotelOpen = false
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: SessionStore
     @State private var merchants: [[String: Any]] = []
@@ -33,6 +36,7 @@ struct MerchantWorkbenchView: View {
         "FinanceReadOnly": "财务只读", "ReportReadOnly": "报表只读"]
 
     private var activeRoles: [[String: Any]] { roles.filter { $0["StoreEnabled"] as? Bool != false } }
+    private var principal: String? { nativeTourismPrincipal(store.session?.accessToken) }
     private var selectedMerchant: [String: Any]? { merchants.first { $0["Id"] as? String == merchantID } }
     private var otherMerchants: [[String: Any]] { merchants.filter { $0["Id"] as? String != merchantID } }
 
@@ -55,7 +59,7 @@ struct MerchantWorkbenchView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        Group {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -67,7 +71,11 @@ struct MerchantWorkbenchView: View {
                     .background(LinearGradient(colors: [Color(red: 0.86, green: 0.94, blue: 0.91), Brand.background],
                                                startPoint: .topLeading, endPoint: .bottomTrailing),
                                 in: RoundedRectangle(cornerRadius: 12))
-                    StatusView(loading: loading, error: error) { revision += 1 }
+                    StatusView(loading: loading, error: error) {
+                        loading = true
+                        roles = []
+                        revision += 1
+                    }
                     VStack(alignment: .leading, spacing: 10) {
                         Text("当前商户").font(.headline)
                         if merchants.isEmpty {
@@ -91,7 +99,7 @@ struct MerchantWorkbenchView: View {
                         }
                     }
                     .merchantCard()
-                    if !merchantID.isEmpty {
+                    if !loading, selectedMerchant != nil {
                         VStack(alignment: .leading, spacing: 9) {
                             HStack { Text("已授权门店").font(.headline); Spacer(); Text("\(stores.count) 家").foregroundStyle(Brand.muted) }
                             if contextLoading { ProgressView("正在读取范围…") }
@@ -128,6 +136,22 @@ struct MerchantWorkbenchView: View {
                         if !contextLoading && !roles.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("经营服务").font(.headline)
+                                if hasRole(["MerchantAdmin", "Verifier", "CouponVerifier"]) {
+                                    NavigationLink {
+                                        NativeCouponVerificationView(store: store, initialMerchantID: merchantID, ordersOnly: true)
+                                    } label: {
+                                        Label("订单管理与退款", systemImage: "receipt")
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.vertical, 8)
+                                    }
+                                    NavigationLink {
+                                        NativeCouponVerificationView(store: store, initialMerchantID: merchantID)
+                                    } label: {
+                                        Label("平台消费券核销", systemImage: "qrcode.viewfinder")
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.vertical, 8)
+                                    }
+                                }
                                 if hasRole(["MerchantAdmin", "Order"], merchantWide: true) {
                                     NavigationLink {
                                         NativeMerchantOrdersView(store: store, merchantID: merchantID)
@@ -230,7 +254,7 @@ struct MerchantWorkbenchView: View {
                                         }.padding(.vertical, 8)
                                     }.buttonStyle(.plain)
                                 }
-                                if selectedMerchant?["HasTickets"] as? Bool == true && hasRole(["MerchantAdmin", "Product"], merchantWide: true) {
+                                if ticketOpen && selectedMerchant?["HasTickets"] as? Bool == true && hasRole(["MerchantAdmin", "Product"], merchantWide: true) {
                                     NavigationLink {
                                         MerchantTicketsView(store: store, merchantID: merchantID)
                                     } label: {
@@ -244,7 +268,7 @@ struct MerchantWorkbenchView: View {
                                         }.padding(.vertical, 8)
                                     }.buttonStyle(.plain)
                                 }
-                                if selectedMerchant?["HasHotels"] as? Bool == true && hasRole(["MerchantAdmin", "Product"], merchantWide: true) {
+                                if hotelOpen && selectedMerchant?["HasHotels"] as? Bool == true && hasRole(["MerchantAdmin", "Product"], merchantWide: true) {
                                     NavigationLink {
                                         MerchantHotelsView(store: store, merchantID: merchantID)
                                     } label: {
@@ -368,7 +392,7 @@ struct MerchantWorkbenchView: View {
                 .padding(16)
             }
             .background(Brand.background)
-            .toolbar { Button("返回个人使用") { dismiss() } }
+            .navigationTitle("商户工作台").navigationBarTitleDisplayMode(.inline)
             .alert("切换商户", isPresented: $confirmingMerchantSwitch,
                    presenting: otherMerchants.first { $0["Id"] as? String == pendingMerchantID }) { target in
                 Button("取消", role: .cancel) {}
@@ -381,8 +405,20 @@ struct MerchantWorkbenchView: View {
                 Text("是否切换到「\(target["Name"] as? String ?? "未命名商户")」？")
             }
             .task(id: revision) { await loadMerchants() }
-            .task(id: "\(merchantID)-\(revision)") { await loadContext() }
-            .onChange(of: store.session?.accessToken) { _, _ in dismiss() }
+            .task(id: scenePhase) {
+                ticketOpen = false
+                guard scenePhase == .active else { return }
+                let open = await MobileAPI(store: store).featureEnabled("F-TKT-002", forceRefresh: true)
+                if !Task.isCancelled { ticketOpen = open }
+            }
+            .task(id: scenePhase) {
+                hotelOpen = false
+                guard scenePhase == .active else { return }
+                let open = await MobileAPI(store: store).featureEnabled("F-DST-001", forceRefresh: true)
+                if !Task.isCancelled { hotelOpen = open }
+            }
+            .task(id: loading ? nil : "\(revision)-\(merchantID)") { await loadContext() }
+            .onChange(of: principal) { _, _ in dismiss() }
         }
     }
 
@@ -403,58 +439,67 @@ struct MerchantWorkbenchView: View {
     }
 
     private func loadMerchants() async {
-        guard let token = store.session?.accessToken,
-              let expectedPrincipal = nativeTourismPrincipal(token) else { dismiss(); return }
+        guard let expectedPrincipal = principal else { dismiss(); return }
         loading = true; error = nil
         do {
-            let result = try await MobileAPI(store: store).get(
+            guard let result = try await MobileAPI(store: store).get(
                 "/api/JHCTIMerchant/GetWorkbenchMerchantOptions", authenticated: true,
-                expectedPrincipal: expectedPrincipal) as? [[String: Any]] ?? []
+                expectedPrincipal: expectedPrincipal) as? [[String: Any]] else {
+                throw MobileAPIError.unavailable("商户授权列表响应无效，请重试。")
+            }
             try Task.checkCancellation()
-            guard store.session?.accessToken == token else { return }
+            guard principal == expectedPrincipal else { return }
             merchants = result
             let ids = result.compactMap { $0["Id"] as? String }
             if !ids.contains(merchantID) { merchantID = ids.first ?? "" }
         } catch is CancellationError {
             return
         } catch {
-            if !Task.isCancelled && store.session?.accessToken == token {
-                merchants = []; stores = []; roles = []; self.error = error.localizedDescription
+            if !Task.isCancelled && principal == expectedPrincipal {
+                merchants = []; merchantID = ""; stores = []; roles = []; self.error = error.localizedDescription
             }
         }
-        if !Task.isCancelled && store.session?.accessToken == token { loading = false }
+        if !Task.isCancelled && principal == expectedPrincipal { loading = false }
     }
 
     private func loadContext() async {
         stores = []; roles = []; notices = []; unreadNoticeCount = 0; noticeTotal = 0
         noticePage = 1; noticeUnreadOnly = false; noticeExpanded = false; noticeLoading = false
-        noticeError = nil; error = nil
+        noticeRequestSequence += 1
+        noticeError = nil
+        contextLoading = false
+        guard !loading, selectedMerchant != nil else { return }
         guard let token = store.session?.accessToken,
               let expectedPrincipal = nativeTourismPrincipal(token), !merchantID.isEmpty,
               merchantID.allSatisfy(\.isNumber) else { return }
         let requestedMerchant = merchantID
+        error = nil
         contextLoading = true
         do {
             let api = MobileAPI(store: store)
-            let fetchedStores = try await api.get(
+            guard let fetchedStores = try await api.get(
                 "/api/JHCTIMerchant/GetWorkbenchStoreOptions?merchantId=\(requestedMerchant)", authenticated: true,
-                expectedPrincipal: expectedPrincipal) as? [[String: Any]] ?? []
-            let fetchedRoles = try await api.get(
+                expectedPrincipal: expectedPrincipal) as? [[String: Any]] else {
+                throw MobileAPIError.unavailable("商户门店范围响应无效，请重试。")
+            }
+            guard let fetchedRoles = try await api.get(
                 "/api/JHCTIMerchant/GetWorkbenchMyRoles?merchantId=\(requestedMerchant)", authenticated: true,
-                expectedPrincipal: expectedPrincipal) as? [[String: Any]] ?? []
+                expectedPrincipal: expectedPrincipal) as? [[String: Any]] else {
+                throw MobileAPIError.unavailable("商户岗位响应无效，请重试。")
+            }
             try Task.checkCancellation()
-            guard store.session?.accessToken == token, merchantID == requestedMerchant else { return }
+            guard principal == expectedPrincipal, merchantID == requestedMerchant else { return }
             stores = fetchedStores; roles = fetchedRoles
             if fetchedRoles.isEmpty { error = "当前商户岗位已失效，请返回个人中心刷新授权。" }
             await loadNotices(merchantID: requestedMerchant, token: token)
         } catch is CancellationError {
             return
         } catch {
-            if !Task.isCancelled, store.session?.accessToken == token, merchantID == requestedMerchant {
+            if !Task.isCancelled, principal == expectedPrincipal, merchantID == requestedMerchant {
                 self.error = error.localizedDescription
             }
         }
-        if !Task.isCancelled, store.session?.accessToken == token, merchantID == requestedMerchant {
+        if !Task.isCancelled, principal == expectedPrincipal, merchantID == requestedMerchant {
             contextLoading = false
         }
     }
@@ -476,18 +521,18 @@ struct MerchantWorkbenchView: View {
             let total = Int(String(describing: response["dataCount"] ?? response["DataCount"] ?? "-1")) ?? -1
             guard rows.count <= 10, total >= rows.count else { throw MobileAPIError.unavailable("商户通知分页数据无效，请刷新重试。") }
             try Task.checkCancellation()
-            guard noticeRequestSequence == sequence, store.session?.accessToken == token,
+            guard noticeRequestSequence == sequence, principal == expectedPrincipal,
                   merchantID == requestedMerchant else { return }
             notices = rows; unreadNoticeCount = count; noticeTotal = total; noticePage = page; noticeUnreadOnly = unreadOnly
         } catch is CancellationError {
             return
         } catch {
             guard !Task.isCancelled, noticeRequestSequence == sequence,
-                  store.session?.accessToken == token, merchantID == requestedMerchant else { return }
+                  principal == expectedPrincipal, merchantID == requestedMerchant else { return }
             noticeError = error.localizedDescription
         }
         if !Task.isCancelled, noticeRequestSequence == sequence,
-           store.session?.accessToken == token, merchantID == requestedMerchant { noticeLoading = false }
+           principal == expectedPrincipal, merchantID == requestedMerchant { noticeLoading = false }
     }
 
     private func markNoticeRead(_ noticeID: String) async {
@@ -500,12 +545,12 @@ struct MerchantWorkbenchView: View {
             _ = try await MobileAPI(store: store).postJSON("/api/JHCTIMerchantOrder/MarkNoticeRead?merchantId=\(requestedMerchant)&noticeId=\(noticeID)", body: [:], authenticated: true,
                 expectedPrincipal: expectedPrincipal)
             try Task.checkCancellation()
-            guard store.session?.accessToken == token, merchantID == requestedMerchant else { return }
+            guard principal == expectedPrincipal, merchantID == requestedMerchant else { return }
             await loadNotices(merchantID: requestedMerchant, token: token, page: noticePage, unreadOnly: noticeUnreadOnly)
         } catch is CancellationError {
             return
         } catch {
-            if !Task.isCancelled, store.session?.accessToken == token, merchantID == requestedMerchant {
+            if !Task.isCancelled, principal == expectedPrincipal, merchantID == requestedMerchant {
                 noticeError = error.localizedDescription
             }
         }
@@ -521,12 +566,12 @@ struct MerchantWorkbenchView: View {
             _ = try await MobileAPI(store: store).postJSON("/api/JHCTIMerchantOrder/MarkAllNoticesRead?merchantId=\(requestedMerchant)", body: [:], authenticated: true,
                 expectedPrincipal: expectedPrincipal)
             try Task.checkCancellation()
-            guard store.session?.accessToken == token, merchantID == requestedMerchant else { return }
+            guard principal == expectedPrincipal, merchantID == requestedMerchant else { return }
             await loadNotices(merchantID: requestedMerchant, token: token, page: noticeUnreadOnly ? 1 : noticePage, unreadOnly: noticeUnreadOnly)
         } catch is CancellationError {
             return
         } catch {
-            if !Task.isCancelled, store.session?.accessToken == token, merchantID == requestedMerchant {
+            if !Task.isCancelled, principal == expectedPrincipal, merchantID == requestedMerchant {
                 noticeError = error.localizedDescription
             }
         }
@@ -554,8 +599,9 @@ private struct MerchantRecordsView: View {
                 ForEach(rows.indices, id: \.self) { index in
                     let row = rows[index]
                     VStack(alignment: .leading, spacing: 5) {
+                        if let number = row["OrderNo"] as? String { CopyOrderNumber(number) }
                         Text(row["Name"] as? String ?? row["ResourceName"] as? String ??
-                             row["OrderNo"] as? String ?? row["Title"] as? String ??
+                             row["Title"] as? String ??
                              row["DisplayName"] as? String ?? row["UserName"] as? String ?? "记录")
                             .font(.headline)
                         Text(row["Status"] as? String ?? row["OrderStatus"] as? String ??

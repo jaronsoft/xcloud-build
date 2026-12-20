@@ -137,7 +137,7 @@ struct NativeTicketOrdersView: View {
                         Button { operationNotice = nil; openTicketOrder(id: order["Id"] as? String ?? "") } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 HStack {
-                                    Text(order["OrderNo"] as? String ?? "门票订单").font(.system(size: NativeTypography.size(14), weight: .semibold))
+                                    CopyOrderNumber(order["OrderNo"] as? String ?? "")
                                     Spacer(); Text(ticketStatus(order["Status"] as? String ?? "")).font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.primary)
                                 }
                                 let lines = order["Lines"] as? [[String: Any]] ?? []
@@ -162,7 +162,7 @@ struct NativeTicketOrdersView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 11) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(order["OrderNo"] as? String ?? "门票订单").font(.system(size: NativeTypography.size(16), weight: .bold))
+                    CopyOrderNumber(order["OrderNo"] as? String ?? "")
                     Text("状态：\(ticketStatus(order["Status"] as? String ?? ""))")
                     Text("金额：\(order["Currency"] as? String ?? "CNY") \(ticketMoney(order["CashPayableAmount"] ?? order["Amount"]))")
                 }.font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.ink).padding(13).frame(maxWidth: .infinity, alignment: .leading)

@@ -108,6 +108,7 @@
         B6D300000000000000000001 /* NativeHomeSectionList.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6D300000000000000000002 /* NativeHomeSectionList.swift */; };
         B64800000000000000000001 /* NativeHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B64800000000000000000002 /* NativeHomeView.swift */; };
         B64600000000000000000001 /* NativeCommerceOrdersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B64600000000000000000002 /* NativeCommerceOrdersView.swift */; };
+        C7B100000000000000000001 /* NativeBillsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7B100000000000000000002 /* NativeBillsView.swift */; };
 		B6CE00000000000000000001 /* NativeCommerceDigitalDeliverySection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6CE00000000000000000002 /* NativeCommerceDigitalDeliverySection.swift */; };
 		B6CA00000000000000000001 /* NativeCommerceOrderItemsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6CA00000000000000000002 /* NativeCommerceOrderItemsSection.swift */; };
 		B6CB00000000000000000001 /* NativeCommerceOrderReviewRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6CB00000000000000000002 /* NativeCommerceOrderReviewRecovery.swift */; };
@@ -276,6 +277,7 @@
         B6D300000000000000000002 /* NativeHomeSectionList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeHomeSectionList.swift; sourceTree = "<group>"; };
         B64800000000000000000002 /* NativeHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeHomeView.swift; sourceTree = "<group>"; };
         B64600000000000000000002 /* NativeCommerceOrdersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCommerceOrdersView.swift; sourceTree = "<group>"; };
+        C7B100000000000000000002 /* NativeBillsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeBillsView.swift; sourceTree = "<group>"; };
 		B6CE00000000000000000002 /* NativeCommerceDigitalDeliverySection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCommerceDigitalDeliverySection.swift; sourceTree = "<group>"; };
 		B6CA00000000000000000002 /* NativeCommerceOrderItemsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCommerceOrderItemsSection.swift; sourceTree = "<group>"; };
 		B6CB00000000000000000002 /* NativeCommerceOrderReviewRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCommerceOrderReviewRecovery.swift; sourceTree = "<group>"; };
@@ -535,6 +537,7 @@
 				B6E600000000000000000002 /* NativeTradeCheckoutActions.swift */,
 				B64E00000000000000000002 /* NativeTradeCheckoutView.swift */,
 				B64600000000000000000002 /* NativeCommerceOrdersView.swift */,
+				C7B100000000000000000002 /* NativeBillsView.swift */,
 				B6CE00000000000000000002 /* NativeCommerceDigitalDeliverySection.swift */,
 				B6CA00000000000000000002 /* NativeCommerceOrderItemsSection.swift */,
 				B6CB00000000000000000002 /* NativeCommerceOrderReviewRecovery.swift */,
@@ -903,6 +906,7 @@
 				B6A300000000000000000001 /* ActivityRegistrationCredential.swift in Sources */,
 				B64500000000000000000001 /* NativeActivityQrScanner.swift in Sources */,
 				B64600000000000000000001 /* NativeCommerceOrdersView.swift in Sources */,
+				C7B100000000000000000001 /* NativeBillsView.swift in Sources */,
 				B6CE00000000000000000001 /* NativeCommerceDigitalDeliverySection.swift in Sources */,
 				B6CA00000000000000000001 /* NativeCommerceOrderItemsSection.swift in Sources */,
 				B6CB00000000000000000001 /* NativeCommerceOrderReviewRecovery.swift in Sources */,

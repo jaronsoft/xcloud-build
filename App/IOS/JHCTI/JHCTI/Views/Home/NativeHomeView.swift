@@ -40,6 +40,7 @@ struct HomeView: View {
     @State private var pendingFeatureID: String?
     @State var quickEntriesConfigured = false
     @State private var quickEntryNotice: String?
+    @State private var pendingBannerPath: String?
     @State private var shortcutCatalog: CatalogModule?
     @State private var shortcutScenic: ResourceItem?
     @State private var shortcutGuideRouteID: String?
@@ -61,10 +62,9 @@ struct HomeView: View {
     @State var initialLoadCompleted = false
     @State private var bannerIndex = 0
     @State private var bannerManualPauseUntil = Date.distantPast
-    @State private var bannerAutoplayOverride: Bool?
 
     private var bannerAutoplayEnabled: Bool {
-        !voiceOverEnabled && (bannerAutoplayOverride ?? !reduceMotion)
+        !voiceOverEnabled && !reduceMotion
     }
 
     private var banner: [String: Any]? {
@@ -72,9 +72,10 @@ struct HomeView: View {
     }
 
     private var bannerSlides: [[String: Any]] {
-        let design = banner?["BannerDesign"] as? [String: Any]
+        guard let banner else { return [] }
+        let design = banner["BannerDesign"] as? [String: Any]
         let slides = design?["Slides"] as? [[String: Any]] ?? []
-        return slides.isEmpty ? (banner.map { [$0] } ?? []) : slides
+        return slides.isEmpty ? [banner] : slides.map { homeBannerSlideWithDefaultTarget($0, banner: banner) }
     }
 
     private var slide: [String: Any]? {
@@ -144,8 +145,11 @@ struct HomeView: View {
 
     private func openBannerTarget(_ slide: [String: Any]) {
         let targetPathField = consistentHomeStringField(slide, upperKey: "TargetPath", lowerKey: "targetPath")
-        guard targetPathField.isValid, let rawTarget = targetPathField.value,
-              let destination = NativeHomeBannerDestination(rawPath: rawTarget) else { return }
+        guard targetPathField.isValid else { return }
+        pendingBannerPath = targetPathField.value
+    }
+
+    private func navigateBannerTarget(_ destination: NativeHomeBannerDestination) {
         switch destination.path {
         case "/pages/map/index": onMap()
         case "/pages/discover/index": onBrowse()
@@ -194,9 +198,9 @@ struct HomeView: View {
             quickEntryNotice = "内容暂不可用"
             return
         }
-        let type = (item["TargetType"] as? String ?? item["targetType"] as? String ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let targetID = item["TargetId"] as? String ?? item["targetId"] as? String ?? ""
+        let type = homeQuickEntryTargetType(item)
+        let targetID = (item["TargetId"] as? String ?? item["targetId"] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if ["scenicspot", "ticket", "article", "activity", "product", "hotel", "travelroute", "diningstore"].contains(type) {
             guard targetID.range(of: "^[1-9][0-9]{0,18}$", options: .regularExpression) != nil,
                   Int64(targetID).map({ $0 > 0 }) == true else {
@@ -352,6 +356,23 @@ struct HomeView: View {
                     serviceStatusClock = Date()
                 }
             }
+            .task(id: pendingBannerPath) {
+                guard let path = pendingBannerPath else { return }
+                defer {
+                    if !Task.isCancelled, pendingBannerPath == path { pendingBannerPath = nil }
+                }
+                guard isVisible, scenePhase == .active, let destination = NativeHomeBannerDestination(rawPath: path) else { return }
+                if let featureID = destination.featureID {
+                    let status = await MobileAPI(store: store).featureAccessState(featureID, forceRefresh: true)
+                    guard !Task.isCancelled, pendingBannerPath == path, isVisible, scenePhase == .active else { return }
+                    guard status == .open else {
+                        if pinnedHome { onPinnedDestination(.feature(featureID)) }
+                        else { pendingFeatureID = featureID }
+                        return
+                    }
+                }
+                navigateBannerTarget(destination)
+            }
             .task(id: "\(scenePhase)-\(revision)-\(isVisible)") {
                 guard scenePhase == .active, isVisible else { return }
                 let api = MobileAPI(store: store)
@@ -455,10 +476,14 @@ struct HomeView: View {
                 appeared = true
             }
             .onChange(of: scenePhase) { _, phase in
+                if phase != .active { pendingBannerPath = nil }
                 // 前台恢复时重新计算首页组件的上线和下线时间，避免沿用旧布局缓存。
                 if phase == .active && isVisible && initialLoadCompleted {
                     revision += 1
                 }
+            }
+            .onChange(of: isVisible) { _, visible in
+                if !visible { pendingBannerPath = nil }
             }
         }
         // 首页内部导航栈也隐藏系统 Tab 栏，避免 Duo 单屏在详情页出现右侧系统菜单。
@@ -474,14 +499,8 @@ struct HomeView: View {
             overlay: bannerOverlaySlide,
             bannerSlides: bannerSlides,
             bannerDesign: bannerDesign,
-            voiceOverEnabled: voiceOverEnabled,
             bannerIndex: $bannerIndex,
             bannerManualPauseUntil: $bannerManualPauseUntil,
-            bannerAutoplayEnabled: bannerAutoplayEnabled,
-            onBannerAutoplayToggle: {
-                bannerAutoplayOverride = !bannerAutoplayEnabled
-                bannerManualPauseUntil = .distantPast
-            },
             search: $search,
             onSearch: onSearch,
             onBannerTap: openBannerTarget

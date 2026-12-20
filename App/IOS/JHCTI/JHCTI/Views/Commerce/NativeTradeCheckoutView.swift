@@ -91,7 +91,7 @@ struct NativeTradeCheckoutView: View {
                 if let order {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("订单已核对").font(.system(size: NativeTypography.size(18), weight: .semibold)).foregroundStyle(Brand.primary)
-                        Text("订单编号：\(order["OrderNo"] as? String ?? order["Id"] as? String ?? "已确认")")
+                        CopyOrderNumber(order["OrderNo"] as? String ?? order["Id"] as? String ?? "")
                         Text(order["Status"] as? String == "PendingPayment"
                             ? "订单待付款，可在“我的订单”继续支付。" : "请在“我的订单”查看当前状态和订单详情。")
                             .font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.muted)

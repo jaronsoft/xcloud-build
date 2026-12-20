@@ -61,7 +61,7 @@ enum NativeHomeQuickEntryPresentation {
         guard let entry else { return defaultTitle(at: index) }
         let key = normalizedField(entry, "InternalPageKey", "internalPageKey")
         if let title = internalPageTitles[key] { return title }
-        let type = normalizedField(entry, "TargetType", "targetType")
+        let type = homeQuickEntryTargetType(entry)
         if let title = targetTitles[type] { return title }
         return pathTitle(for: entry) ?? defaultTitle(at: index)
     }
@@ -73,7 +73,7 @@ enum NativeHomeQuickEntryPresentation {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if key == "articles", title == "非遗文化" { return 5 }
         if let index = internalPageIconIndexes[key] { return index }
-        let type = normalizedField(entry, "TargetType", "targetType")
+        let type = homeQuickEntryTargetType(entry)
         if let index = targetIconIndexes[type] { return index }
         return pathValue(for: entry, values: pathIconIndexes) ?? fallback
     }

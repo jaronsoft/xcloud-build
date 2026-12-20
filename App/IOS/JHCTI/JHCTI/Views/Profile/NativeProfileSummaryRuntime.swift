@@ -31,31 +31,45 @@ final class NativeProfileSummaryRuntime: ObservableObject {
     @Published private(set) var error: String?
 
     private let store: SessionStore
+    private var loadSequence = 0
 
     init(store: SessionStore) {
         self.store = store
     }
 
+    func clearWorkAccess() {
+        loadSequence += 1
+        workAccess = []
+    }
+
     func load() async {
+        loadSequence += 1
+        let sequence = loadSequence
         tourismProfile = nil
         memberLevel = "普通会员"
         workAccess = []
         error = nil
-        guard let token = store.session?.accessToken, let expectedPrincipal = nativeTourismPrincipal(token) else { return }
+        guard let expectedPrincipal = nativeTourismPrincipal(store.session?.accessToken) else { return }
+        func isCurrent() -> Bool {
+            !Task.isCancelled && loadSequence == sequence && nativeTourismPrincipal(store.session?.accessToken) == expectedPrincipal
+        }
         let api = MobileAPI(store: store)
         do {
-            let profile = try await api.get("/api/JHCTITourismAuth/GetMyProfile", authenticated: true,
-                expectedPrincipal: expectedPrincipal) as? [String: Any]
-            guard store.session?.accessToken == token else { return }
+            guard let profile = try await api.get("/api/JHCTITourismAuth/GetMyProfile", authenticated: true,
+                expectedPrincipal: expectedPrincipal) as? [String: Any] else {
+                throw MobileAPIError.unavailable("账号资料回执无效，请重试。")
+            }
+            guard isCurrent() else { return }
             tourismProfile = profile
         } catch {
-            if store.session?.accessToken == token { self.error = error.localizedDescription }
+            if isCurrent() { self.error = error.localizedDescription }
             return
         }
         if let summary = try? await api.get("/api/JHCTIMemberProgram/GetMySummary", authenticated: true,
             expectedPrincipal: expectedPrincipal) as? [String: Any],
            let name = nativeProfileMemberLevelName(summary),
-           !name.isEmpty, store.session?.accessToken == token { memberLevel = name }
+           !name.isEmpty, isCurrent() { memberLevel = name }
+        guard isCurrent() else { return }
         var verified: [String] = []
         if let diningRoles = try? await api.get("/api/JHCTIDining/GetMyWorkRoles", authenticated: true,
             expectedPrincipal: expectedPrincipal) as? [[String: Any]],
@@ -64,7 +78,7 @@ final class NativeProfileSummaryRuntime: ObservableObject {
             expectedPrincipal: expectedPrincipal) as? [[String: Any]],
            !merchants.isEmpty { verified.append("商户工作台") }
         // 核销暂停期间，有授权的经办人仍要从这里进入并核对原提交。
-        if let coupons = try? await api.get("/api/JHCTICouponClaim/GetRedemptionMerchantOptions?page=1&pageSize=50",
+        if let coupons = try? await api.get("/api/JHCTICouponClaim/GetRedemptionMerchantOptions?page=1&pageSize=1",
             authenticated: true, expectedPrincipal: expectedPrincipal) as? [String: Any],
            ((coupons["data"] ?? coupons["Data"]) as? [[String: Any]])?.isEmpty == false { verified.append("平台消费券核销") }
         if let activities = try? await api.get("/api/JHCTIActivity/GetMyAssignedVerificationActivities", authenticated: true,
@@ -74,6 +88,6 @@ final class NativeProfileSummaryRuntime: ObservableObject {
            let points = try? await api.get("/api/JHCTITicket/GetMyVerificationPoints", authenticated: true,
             expectedPrincipal: expectedPrincipal) as? [[String: Any]],
            !points.isEmpty { verified.append("门票核销") }
-        if store.session?.accessToken == token { workAccess = verified }
+        if isCurrent() { workAccess = verified }
     }
 }

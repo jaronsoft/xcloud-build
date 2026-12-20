@@ -11,12 +11,12 @@ struct NativeCouponsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
     @ScaledMetric(relativeTo: .footnote) private var statusFontSize: CGFloat = 14
     @ScaledMetric(relativeTo: .largeTitle) private var couponAmountFontSize: CGFloat = 32
     @ObservedObject var store: SessionStore
     @Binding var tab: String
+    @State private var claimOpen = false
     let onLogin: () -> Void
     @State private var status = ""
     @State private var campaigns = [[String: Any]]()
@@ -30,8 +30,8 @@ struct NativeCouponsView: View {
     @State private var loading = false
     @State private var loadingMore = false
     @State private var claimingID = ""
-    @State private var claimIdentityCheck: UUID?
-    @State private var unreadableIdentityCampaign: (id: UUID, campaign: [String: Any], owner: String)?
+    private enum ProfileStatus { case checking, ready, missing, failed }
+    @State private var profileStatus = ProfileStatus.checking
     @State private var nextManualRefreshAt = Date.distantPast
     @State private var error: String?
     @State private var retryPage: Int?
@@ -59,17 +59,19 @@ struct NativeCouponsView: View {
     @State private var requestSequence = 0
 
     private let pageSize = 20
-    private static let receiptInterval: TimeInterval = 120
-    @MainActor private static var receiptChecks = [String: (retryAt: Date, cursor: String)]()
+    private static let receiptInterval: Duration = .seconds(120)
+    @MainActor private static var receiptChecks = [String: (retryAt: ContinuousClock.Instant, cursor: String)]()
     // 原回执查询和领券共用服务端准入队列。
     private let couponClaimTimeout: TimeInterval = 45
     private let statuses = [("", "全部"), ("Available", "可使用"), ("Reserved", "使用中"), ("Redeemed", "已使用"), ("Expired", "已过期")]
 
-    var body: some View {
-        ScrollViewReader { couponCenter(scroll: $0) }
+    private var profileCheckToken: String? {
+        guard tab == "claim", !campaigns.isEmpty, profileStatus == .checking,
+              let token = store.session?.accessToken, nativeTourismPrincipal(token) == campaignOwner else { return nil }
+        return token
     }
 
-    private func couponCenter(scroll: ScrollViewProxy) -> some View {
+    var body: some View {
         VStack(spacing: 0) {
             HStack {
                 headerAction(symbol: "xmark", label: "关闭消费券") { dismiss() }
@@ -89,7 +91,7 @@ struct NativeCouponsView: View {
             .padding(.vertical, 8)
             .background(Brand.background)
             HStack(spacing: 0) {
-                tabButton("claim", title: "领券中心")
+                if claimOpen { tabButton("claim", title: "领券中心") }
                 tabButton("mine", title: "我的券包")
                 tabButton("stores", title: "支持门店")
             }.padding(.horizontal, 16)
@@ -109,13 +111,6 @@ struct NativeCouponsView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if tab == "claim", let unreadableIdentityCampaign {
-                        couponWarning(title: "实名资料暂时无法读取", message: "登记过的实名资料暂时无法读取。请重试，持续出现时请联系平台处理。") {
-                            Button("重试领取") {
-                                Task { await prepareClaim(unreadableIdentityCampaign.campaign, owner: unreadableIdentityCampaign.owner) }
-                            }.buttonStyle(.bordered).tint(Brand.primary).disabled(loading || loadingMore || claimIdentityCheck != nil)
-                        }.id("coupon-identity-warning")
-                    }
                     Text("商户优惠券用于商城结算；平台消费券按活动规则领取和核销。")
                         .font(.caption).foregroundStyle(Brand.muted)
                     if tab == "claim" {
@@ -126,6 +121,10 @@ struct NativeCouponsView: View {
                                 .font(.footnote).foregroundStyle(Brand.ink)
                             if store.session == nil {
                                 Button("登录文旅账号", action: onLogin).buttonStyle(.borderedProminent)
+                            } else if profileStatus == .missing {
+                                Button("前往实名") { identityProfileOpen = true }.buttonStyle(.bordered)
+                            } else if profileStatus == .failed {
+                                Button("实名资料暂时无法读取，点击重试") { profileStatus = .checking }.buttonStyle(.bordered)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -194,7 +193,9 @@ struct NativeCouponsView: View {
                         let currentOwner = nativeTourismPrincipal(store.session?.accessToken) ?? ""
                         let ownsCampaigns = campaignOwner == currentOwner
                         if ownsCampaigns && !campaigns.isEmpty {
-                            let deadlines = campaigns.compactMap { nativeBusinessTimestamp(field($0, "EndsAt")) }
+                            let deadlines = campaigns.flatMap { campaign in
+                                ["StartsAt", "EndsAt"].compactMap { nativeBusinessTimestamp(field(campaign, $0)) }
+                            }
                             VStack(alignment: .leading, spacing: 12) {
                                 ForEach(campaigns.indices, id: \.self) { index in
                                     campaignCard(campaigns[index], now: claimNow, owner: currentOwner)
@@ -240,16 +241,19 @@ struct NativeCouponsView: View {
                     }
                 }.padding(16)
             }.background(Brand.background)
-                .onChange(of: unreadableIdentityCampaign?.id) { _, id in
-                    guard tab == "claim", id != nil else { return }
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
-                        scroll.scrollTo("coupon-identity-warning", anchor: .top)
-                    }
-                }
         }
         .accessibilityHidden(pendingCampaign != nil)
         .overlay {
             if pendingCampaign != nil { claimConsentDialog }
+        }
+        .task(id: profileCheckToken) {
+            if let token = profileCheckToken { await checkProfile(token: token) }
+        }
+        .task(id: scenePhase) {
+            claimOpen = false
+            guard scenePhase == .active else { return }
+            let open = await MobileAPI(store: store).featureEnabled("F-OPS-012", forceRefresh: true)
+            if !Task.isCancelled { claimOpen = open }
         }
         .task(id: "\(revision)-\(tab)-\(status)-\(store.session?.accessToken ?? "")") {
             if tab == "claim" { await loadCampaigns(page: 1) }
@@ -276,7 +280,7 @@ struct NativeCouponsView: View {
         } message: {
             Text("请填写本人的姓名和身份证号码。")
         }
-        .sheet(isPresented: $identityProfileOpen) {
+        .sheet(isPresented: $identityProfileOpen, onDismiss: { profileStatus = .checking }) {
             NativeIdentityConsentView(store: store)
         }
         .sheet(isPresented: Binding(get: { qrCoupon != nil }, set: { if !$0 { closeCouponSheet() } })) {
@@ -499,17 +503,19 @@ struct NativeCouponsView: View {
         }.buttonStyle(.plain)
     }
 
-    private func couponTicket<Detail: View>(amount: Decimal?, minimum: Decimal?, available: Bool = true,
+    private func couponTicket<Detail: View>(amount: Decimal?, minimum: Decimal?, available: Bool = true, upcoming: Bool = false,
                                            statusLabel: String? = nil,
                                            @ViewBuilder detail: () -> Detail) -> some View {
         let valueWidth: CGFloat = 94
         let valueBackground = if !available {
             Color(uiColor: .tertiarySystemFill)
+        } else if upcoming {
+            Color(red: 0.91, green: 0.96, blue: 1)
         } else {
             Color(red: 248.0 / 255, green: 241.0 / 255, blue: 226.0 / 255)
         }
         let cardBackground = available ? Color.white : Color(uiColor: .secondarySystemBackground)
-        let faceInk = Color(red: 134.0 / 255, green: 80.0 / 255, blue: 35.0 / 255)
+        let faceInk = upcoming ? Self.previewBlue : Color(red: 134.0 / 255, green: 80.0 / 255, blue: 35.0 / 255)
         let termInk = Color(red: 118.0 / 255, green: 96.0 / 255, blue: 68.0 / 255)
         let value = VStack(spacing: 3) {
             if let statusLabel {
@@ -553,7 +559,10 @@ struct NativeCouponsView: View {
                     value.frame(width: valueWidth)
                     details
                 }
-                .background(alignment: .leading) { valueBackground.frame(width: valueWidth) }
+                .background(alignment: .leading) {
+                    valueBackground.frame(width: valueWidth)
+                        .overlay { if statusLabel == nil { ticketPattern(ink: available ? faceInk : .gray) } }
+                }
             }
         }
         .background(cardBackground)
@@ -570,46 +579,62 @@ struct NativeCouponsView: View {
         let canClaim = store.session != nil
         let limit = integer(field(item, "PerUserLimit"))
         let limitReached = canClaim && field(item, "MyClaimLimitReached") as? Bool == true
-        let remainingTime = display(field(item, "EndsAt"))
-            .flatMap(nativeBusinessDateTime)?.timeIntervalSince(now)
-        let expired = remainingTime.map { $0 <= 0 } ?? false
-        let countdown = remainingTime.map { $0 > 0 ? "距结束 \(couponCountdownMinutes(Int($0 / 60)))" : "活动已结束" }
-            ?? "截止时间待确认"
-        let quantity = !limitReached && !expired && remaining > 0 ? " · 剩\(remaining)张" : ""
-        let actionLabel = limitReached ? "已领"
-            : claimingID == id ? "领取中…" : expired ? "已结束" : remaining <= 0 ? "已领完" : canClaim ? "领取" : "请先登录"
-        let disabled = limitReached || loading || expired || !canClaim || !claimingID.isEmpty || claimIdentityCheck != nil
+        let start = nativeBusinessTimestamp(field(item, "StartsAt"))
+        let upcoming = (start ?? .distantPast) > now
+        let end = nativeBusinessTimestamp(field(item, "EndsAt"))
+        let expired = (end ?? .distantFuture) <= now
+        let time = (upcoming ? start : end).map { Self.campaignTime.string(from: $0) }
+        let countdown = limitReached ? "可在我的券包查看" : expired ? "活动已结束"
+            : (time ?? "时间待确认") + (upcoming ? " 开领" : " 截止")
+        let quantity = upcoming ? " · 共\(remaining)张" : (!limitReached && !expired && remaining > 0 ? " · 剩\(remaining)张" : "")
+        let actionLabel = claimingID == id ? "领取中…" : expired ? "已结束" : remaining <= 0 ? "已领完" : canClaim ? "立即领取" : "请先登录"
+        let disabled = upcoming || limitReached || loading || expired || !canClaim || !claimingID.isEmpty || profileStatus != .ready
             || id.isEmpty || amount == nil || minimum == nil || remaining <= 0
         let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
             : AnyLayout(HStackLayout(spacing: 7))
-        couponTicket(amount: amount, minimum: minimum, available: !limitReached) {
+        couponTicket(amount: amount, minimum: minimum, available: !limitReached, upcoming: upcoming) {
             layout {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(display(field(item, "Name")) ?? "平台消费券")
                         .font(.subheadline.weight(.semibold)).foregroundStyle(limitReached ? Color.secondary : Brand.ink)
-                    Text(validity)
-                        .font(.caption).foregroundStyle(Brand.muted)
+                    if validityDays > 0 && !limitReached { Text(validity).font(.caption).foregroundStyle(Brand.muted) }
                     Text("每人限\(limit)张\(quantity)")
                         .font(.caption).foregroundStyle(Brand.muted)
-                    if field(item, "SingleActiveCouponPerUser") as? Bool == true {
-                        Text("有未用的有效券或待支付券时暂停领取。")
+                    if !limitReached, limit > 1, field(item, "SingleActiveCouponPerUser") as? Bool == true {
+                        Text("未用或待支付时不可再领")
                             .font(.caption).foregroundStyle(Brand.muted)
                     }
                     Text(countdown)
-                        .font(.caption.monospacedDigit()).foregroundStyle(Brand.muted)
+                        .font(.caption.monospacedDigit()).foregroundStyle(upcoming ? Self.previewBlue : Brand.muted)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Button {
-                    Task { await prepareClaim(item, owner: owner) }
-                } label: {
-                    Text(actionLabel).font(.caption.weight(.semibold)).fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 5).frame(minWidth: 60, minHeight: 44)
-                        .foregroundStyle(disabled ? Color.secondary : Color.white)
-                        .background(disabled ? Color(uiColor: .systemGray5) : Color(red: 18.0 / 255, green: 109.0 / 255, blue: 98.0 / 255),
-                                    in: RoundedRectangle(cornerRadius: 8))
+                if limitReached {
+                    VStack(spacing: 1) {
+                        Image(systemName: "checkmark").accessibilityHidden(true)
+                        Text("已领取")
+                    }
+                    .font(.caption.bold()).frame(minWidth: 60, minHeight: 60)
+                    .overlay(Circle().stroke(lineWidth: 1.5))
+                    .overlay(Circle().inset(by: 4).stroke(lineWidth: 0.6))
+                    .foregroundStyle(Color.secondary).rotationEffect(.degrees(-12))
+                } else if upcoming {
+                    VStack(spacing: 4) {
+                        Image(systemName: "clock").font(.title3).accessibilityHidden(true)
+                        Text("未开始").font(.caption.bold())
+                    }.foregroundStyle(Self.previewBlue).frame(minWidth: 60)
+                } else {
+                    Button {
+                        Task { await prepareClaim(item, owner: owner) }
+                    } label: {
+                        Text(actionLabel).font(.caption.weight(.semibold)).fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 5).frame(minWidth: 60, minHeight: 44)
+                            .foregroundStyle(disabled ? Color.secondary : Color.white)
+                            .background(disabled ? Color(uiColor: .systemGray5) : Color(red: 18.0 / 255, green: 109.0 / 255, blue: 98.0 / 255),
+                                        in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(disabled)
                 }
-                .buttonStyle(.plain)
-                .disabled(disabled)
             }
         }
     }
@@ -692,8 +717,7 @@ struct NativeCouponsView: View {
     }
 
     @MainActor private func clearClaimIdentityCheck() {
-        claimIdentityCheck = nil
-        unreadableIdentityCampaign = nil
+        profileStatus = .checking
         pendingCampaign = nil; identityNotReady = false
     }
 
@@ -709,7 +733,7 @@ struct NativeCouponsView: View {
         let cacheOwner = principal ?? ""
         guard target == 1 || campaignOwner == cacheOwner else { return }
         requestSequence += 1; let sequence = requestSequence
-        clearClaimIdentityCheck()
+        pendingCampaign = nil
         loading = true; error = nil; retryPage = nil; retryTab = nil
         if target == 1 { campaignOwner = nil; campaigns = []; campaignTotal = 0 }
         else { loadingMore = true }
@@ -722,7 +746,7 @@ struct NativeCouponsView: View {
                 closeCampaignList(); return
             }
             let action = principal == nil ? "GetClaimableCampaigns" : "GetMyClaimableCampaigns"
-            let result = try await api.get("/api/JHCTICouponClaim/\(action)?page=\(target)&pageSize=\(pageSize)",
+            let result = try await api.get("/api/JHCTICouponClaim/\(action)?page=\(target)&pageSize=\(pageSize)&includeUpcoming=true",
                 authenticated: principal != nil, expectedPrincipal: principal,
                 timeoutInterval: principal == nil ? 12 : couponClaimTimeout) as? [String: Any]
             guard sequence == requestSequence, principal == nativeTourismPrincipal(store.session?.accessToken) else { return }
@@ -901,58 +925,62 @@ struct NativeCouponsView: View {
         let owner = couponClaimStoragePrincipal(principal)
         let active = { !Task.isCancelled && store.session?.accessToken == token && tab == "mine" && scenePhase == .active }
         guard !storedClaimAttempts(principal: principal).isEmpty else { return }
-        let delay = (Self.receiptChecks[owner]?.retryAt ?? .distantPast).timeIntervalSinceNow
-        if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-        let previous = Self.receiptChecks[owner]
-        guard active(), Date.now >= (previous?.retryAt ?? .distantPast) else { return }
-        let attempts = storedClaimAttempts(principal: principal)
-        let campaignIDs = attempts.keys.sorted()
-        guard !campaignIDs.isEmpty else { return }
-        let offset = campaignIDs.count > pageSize ? campaignIDs.firstIndex { $0 > (previous?.cursor ?? "") } ?? 0 : 0
-        let batch = Dictionary(uniqueKeysWithValues: campaignIDs.dropFirst(offset).prefix(pageSize).compactMap { id in
-            attempts[id].map { (id, $0) }
-        })
-        Self.receiptChecks[owner] = (.now.addingTimeInterval(Self.receiptInterval), previous?.cursor ?? "")
-        do {
-            let body = batch.map { ["CampaignId": $0.key, "RequestId": $0.value] }
-            let response = try await api.postJSON("/api/JHCTICouponClaim/GetMyClaimReceipts", body: body,
-                authenticated: true, expectedPrincipal: principal, requireExplicitResponse: true,
-                timeoutInterval: couponClaimTimeout)
-            guard active() else { return }
-            let matched = try matchClaimReceipts(response, to: batch)
-            let recovered = matched.filter { id, request in
-                clearClaimAttempt(principal: principal, campaignID: id, request: request)
+        while active() {
+            if let retryAt = Self.receiptChecks[owner]?.retryAt, retryAt > .now {
+                do { try await Task.sleep(until: retryAt, clock: .continuous) }
+                catch { return }
             }
-            Self.receiptChecks[owner]?.cursor = batch.keys.max() ?? ""
-            if !recovered.isEmpty {
-                status = ""; revision += 1
-            }
-        } catch {
-            guard active() else { return }
-            if case let MobileAPIError.rejected(statusCode, _, retryAfter) = error, statusCode == 429 {
-                let interval = max(Self.receiptInterval, TimeInterval(retryAfter ?? 0))
-                Self.receiptChecks[owner]?.retryAt = .now.addingTimeInterval(interval)
+            let previous = Self.receiptChecks[owner]
+            let now = ContinuousClock.now
+            guard active(), now >= (previous?.retryAt ?? now) else { return }
+            let attempts = storedClaimAttempts(principal: principal)
+            let campaignIDs = attempts.keys.sorted()
+            let offset = campaignIDs.firstIndex { $0 > (previous?.cursor ?? "") } ?? 0
+            let batchIDs = campaignIDs.dropFirst(offset).prefix(pageSize)
+            guard let lastID = batchIDs.last else { return }
+            let batch = Dictionary(uniqueKeysWithValues: batchIDs.compactMap { id in
+                attempts[id].map { (id, $0) }
+            })
+            Self.receiptChecks[owner] = (now.advanced(by: Self.receiptInterval), previous?.cursor ?? "")
+            do {
+                let body = batch.map { ["CampaignId": $0.key, "RequestId": $0.value] }
+                let response = try await api.postJSON("/api/JHCTICouponClaim/GetMyClaimReceipts", body: body,
+                    authenticated: true, expectedPrincipal: principal, requireExplicitResponse: true,
+                    timeoutInterval: couponClaimTimeout)
+                guard active() else { return }
+                let matched = try matchClaimReceipts(response, to: batch)
+                let recovered = matched.filter { id, request in
+                    clearClaimAttempt(principal: principal, campaignID: id, request: request)
+                }
+                Self.receiptChecks[owner]?.cursor = lastID
+                if !recovered.isEmpty {
+                    status = ""; revision += 1
+                }
+                if offset + batchIDs.count == campaignIDs.count { return }
+            } catch {
+                guard active() else { return }
+                if case let MobileAPIError.rejected(statusCode, _, retryAfter) = error, statusCode == 429 {
+                    let interval = max(Self.receiptInterval, .seconds(retryAfter ?? 0))
+                    Self.receiptChecks[owner]?.retryAt = .now.advanced(by: interval)
+                }
+                return
             }
         }
     }
 
     @MainActor private func prepareClaim(_ campaign: [String: Any], owner: String) async {
-        guard tab == "claim", !loading, !loadingMore, claimIdentityCheck == nil,
+        if let start = nativeBusinessTimestamp(field(campaign, "StartsAt")), start > Date() { return }
+        guard tab == "claim", !loading, !loadingMore, profileStatus == .ready,
               pendingCampaign == nil, !identityNotReady else { return }
         guard let token = store.session?.accessToken else { onLogin(); return }
         guard nativeTourismPrincipal(token) == owner, campaignOwner == owner else { return }
         let id = display(campaign["Id"]) ?? ""
         guard Int64(id).map({ $0 > 0 }) == true, claimingID.isEmpty else { return }
-        let sequence = requestSequence
-        // 实名回执只用于发起该次检查的活动和当前页面。
-        let check = UUID()
-        claimIdentityCheck = check
-        unreadableIdentityCampaign = nil
-        defer { if claimIdentityCheck == check { claimIdentityCheck = nil } }
-        func isCurrentCheck() -> Bool {
-            claimIdentityCheck == check && tab == "claim"
-                && store.session?.accessToken == token && sequence == requestSequence
-        }
+        pendingCampaign = (campaign, token, requestSequence)
+    }
+
+    @MainActor private func checkProfile(token: String) async {
+        func isCurrentCheck() -> Bool { !Task.isCancelled && profileCheckToken == token }
         do {
             let profile = try await MobileAPI(store: store).get("/api/JHCTITourismAuth/GetMyTicketIdentityProfile", authenticated: true) as? [String: Any]
             guard isCurrentCheck() else { return }
@@ -961,12 +989,16 @@ struct NativeCouponsView: View {
             }
             if profile?["HasProfile"] as? Bool == true, profile?["IsPhoneVerified"] as? Bool == true,
                profile?["IsIdentityDataReadable"] as? Bool == false {
-                unreadableIdentityCampaign = (check, campaign, owner)
+                profileStatus = .failed
                 return
             }
-            guard nativeTicketIdentityBookingEligible(profile) else { identityNotReady = true; return }
-            pendingCampaign = (campaign, token, sequence)
-        } catch { if isCurrentCheck() { self.error = error.localizedDescription } }
+            if nativeTicketIdentityBookingEligible(profile) {
+                profileStatus = .ready
+            } else {
+                profileStatus = .missing
+                identityNotReady = true
+            }
+        } catch { if isCurrentCheck() { profileStatus = .failed } }
     }
 
     @MainActor private func submitClaim(_ campaign: [String: Any], expectedToken token: String, sequence: Int) async {
@@ -1250,7 +1282,7 @@ struct NativeCouponsView: View {
                 Divider()
                 DisclosureGroup {
                     VStack(alignment: .leading, spacing: 5) {
-                        if let reference = display(field(order, "OrderReference")) { Text("现场订单号 \(reference)") }
+                        if let reference = display(field(order, "OrderReference")) { CopyOrderNumber(reference, prefix: "现场订单号 ") }
                         if let qrCoupon { couponTerms(qrCoupon) }
                     }.font(.footnote).foregroundStyle(Brand.muted).padding(.top, 8)
                 } label: {
@@ -1280,6 +1312,14 @@ struct NativeCouponsView: View {
                     Text("取消订单").frame(maxWidth: .infinity, minHeight: 44)
                 }.buttonStyle(.plain).foregroundStyle(.red)
                     .disabled(checkoutBusy || awaitingCheckoutId != nil || order["PaymentClosePending"] as? Bool == true)
+            } else if state == "Redeemed" || state == "Reversed" {
+                VStack(alignment: .leading, spacing: 5) {
+                    CopyOrderNumber(order["OrderReference"] as? String ?? "", prefix: "现场订单号 ")
+                    if nativeBusinessTimestamp(order["RedeemedAt"]) != nil { Text("付款时间 \(dateText(order["RedeemedAt"]))") }
+                    if state == "Reversed", nativeBusinessTimestamp(order["ReversedAt"]) != nil {
+                        Text("退款完成 \(dateText(order["ReversedAt"]))")
+                    } else if refundPending { Text("退款申请 \(dateText(order["RefundRequestedAt"]))") }
+                }.font(.subheadline).foregroundStyle(Brand.muted)
             } else if state == "Closed" {
                 Text("仍有效的券已回到「我的券包 → 可使用」。已到期的券可在「已过期」查看。")
                     .font(.footnote).foregroundStyle(Brand.muted)
@@ -1392,6 +1432,15 @@ struct NativeCouponsView: View {
         guard let amount = couponMoney(value) else { return "门槛待确认" }
         return amount > 0 ? "满\(moneyText(amount))元可用" : "无门槛"
     }
+    private static let previewBlue = Color(red: 0.02, green: 0.37, blue: 0.64)
+    private static let campaignTime: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
     private func dateText(_ value: Any?) -> String {
         (display(value) ?? "時間未提供").replacingOccurrences(of: "T", with: " ").prefix(16).description
     }
@@ -1399,13 +1448,24 @@ struct NativeCouponsView: View {
         ["Platform": "平台消费券", "Merchant": "商户优惠券", "District": "政府消费券"][type] ?? "券类型待确认"
     }
 
-    private func couponCountdownMinutes(_ minutes: Int) -> String {
-        let days = minutes / (24 * 60)
-        let hours = minutes / 60 % 24
-        let remainder = minutes % 60
-        if days > 0 { return "\(days)天\(hours)小时" }
-        if hours > 0 { return "\(hours)小时\(remainder)分钟" }
-        return remainder > 0 ? "\(remainder)分钟" : "不足1分钟"
+    private func ticketPattern(ink: Color) -> some View {
+        Canvas { context, size in
+            let x = size.width
+            var seam = Path()
+            seam.move(to: CGPoint(x: x, y: 0))
+            seam.addLine(to: CGPoint(x: x, y: size.height))
+            context.stroke(seam, with: .color(ink.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            for y in [CGFloat.zero, size.height] {
+                context.fill(Path(ellipseIn: CGRect(x: x - 6, y: y - 6, width: 12, height: 12)), with: .color(Color(uiColor: .systemGroupedBackground)))
+            }
+            for offset in [5, 8, 11] {
+                let y = size.height - CGFloat(offset)
+                var wave = Path()
+                wave.move(to: CGPoint(x: 0, y: y))
+                wave.addCurve(to: CGPoint(x: x * 0.82, y: y + 6), control1: CGPoint(x: x * 0.3, y: y - 15), control2: CGPoint(x: x * 0.45, y: y + 12))
+                context.stroke(wave, with: .color(ink.opacity(0.18)), lineWidth: 0.7)
+            }
+        }.allowsHitTesting(false)
     }
 }
 

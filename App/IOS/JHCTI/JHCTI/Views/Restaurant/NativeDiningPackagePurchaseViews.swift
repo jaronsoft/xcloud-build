@@ -77,7 +77,7 @@ struct NativeDiningPackageCheckoutView: View {
                 if let error { Section { Text(error).font(.caption).foregroundStyle(.red) } }
                 if let createdOrder {
                     Section("订单已创建") {
-                        Text("订单号：\((createdOrder["OrderNo"] as? String) ?? "—")")
+                        CopyOrderNumber(createdOrder["OrderNo"] as? String ?? "")
                         Text("支付截止：\(Self.date(createdOrder["PaymentExpiresAt"]))")
                         Text("请到“我的团购券”继续支付并查看订单状态。")
                         Button("去我的团购券继续支付") { showOrders = true }
@@ -324,7 +324,7 @@ struct NativeDiningPackagePaymentView: View {
                         Text("团购订单支付").font(.system(size: NativeTypography.size(20), weight: .bold)).foregroundStyle(Brand.primary)
                         if let order {
                             Text(order["PackageName"] as? String ?? "餐饮团购套餐").font(.system(size: NativeTypography.size(15), weight: .semibold))
-                            Text("订单号：\(order["OrderNo"] as? String ?? "—")").font(.system(size: NativeTypography.size(12))).textSelection(.enabled)
+                            CopyOrderNumber(order["OrderNo"] as? String ?? "")
                             Text("订单状态：\(diningPaymentOrderStatus(order["Status"] as? String ?? ""))").font(.system(size: NativeTypography.size(12)))
                             Text("应付金额：\(order["Currency"] as? String ?? "CNY") \(amount.map { String(format: "%.2f", $0) } ?? "待确认")")
                                 .font(.system(size: NativeTypography.size(20), weight: .bold)).foregroundStyle(Brand.ink)

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreFoundation
 import Foundation
 import ImageIO
 import SwiftUI
@@ -16,12 +17,80 @@ private struct NativeCouponReceiptCameraRequest: Identifiable {
     let accessToken: String
 }
 
+private func isStoreCheckoutRefundPending(_ order: [String: Any]) -> Bool {
+    order["Status"] as? String == "Redeemed" && nativeBusinessTimestamp(order["RefundRequestedAt"]) != nil
+}
+
+private func storeCheckoutAmountLabel(_ order: [String: Any]) -> String {
+    switch order["Status"] as? String {
+    case "PendingPayment": "应付"
+    case "Redeemed": "实付"
+    case "Closed": "原应付"
+    case "Reversed": "原实付"
+    default: "订单金额"
+    }
+}
+
+private func storeCheckoutAmount(_ value: Any?) -> Decimal? {
+    let text: String
+    if let value = value as? String {
+        guard value.range(of: #"\A(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,2})?\z"#, options: .regularExpression) != nil else { return nil }
+        text = value
+    } else if let value = value as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(), value.doubleValue.isFinite {
+        text = value.stringValue
+    } else { return nil }
+    guard var amount = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")),
+          amount >= 0, amount < 1_000_000_000_000 else { return nil }
+    var rounded = Decimal()
+    NSDecimalRound(&rounded, &amount, 2, .plain)
+    return rounded == amount ? amount : nil
+}
+
+private struct NativeCheckoutRefundForm: View {
+    let id: String
+    let amount: Decimal
+    let submit: (String) -> Void
+    @State private var reason = ""
+    @State private var confirm = false
+    private var trimmed: String { reason.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        TextField("退款原因", text: $reason).textFieldStyle(.roundedBorder)
+        if trimmed.utf8.count > 80 { Text("退款原因最多 80 字节，约 26 个汉字。").foregroundStyle(.red) }
+        Button("整单退款", role: .destructive) { confirm = true }
+            .disabled(trimmed.isEmpty || trimmed.utf8.count > 80)
+            .alert("确认整单退款？", isPresented: $confirm) {
+                Button("确认退款", role: .destructive) { submit(trimmed) }
+                Button("再核对", role: .cancel) {}
+            } message: {
+                Text("原单 HC\(id)\n微信原路退 ¥\(NSDecimalNumber(decimal: amount).stringValue)\n\(trimmed)")
+            }
+    }
+}
+
+private struct NativeRecentCheckout: Identifiable {
+    let id: String
+    let row: [String: Any]
+    let createdAt: String
+    let expiresAt: ContinuousClock.Instant
+}
+
 struct NativeCouponVerificationView: View {
     private enum AmountField: Hashable { case actual, eligible }
+    private struct CheckoutScope: Hashable {
+        let principal: String
+        let merchant: String
+        let store: String
+        let includeStore: Bool
+    }
 
-    @Environment(\.dismiss) private var dismiss
     @FocusState private var focusedAmount: AmountField?
     @ObservedObject var store: SessionStore
+    var initialMerchantID: String? = nil
+    var ordersOnly = false
+    @State private var refundBusy = false
+    @State private var checkoutRefresh = 0
+    @State private var refundError: String?
     @State private var merchants: [[String: Any]] = []
     @State private var merchantSearch = ""
     @State private var merchantQuery = ""
@@ -34,6 +103,8 @@ struct NativeCouponVerificationView: View {
     @State private var stores: [[String: Any]] = []
     @State private var selectedMerchantId = ""
     @State private var selectedStoreId = ""
+    @State private var preferredMerchantID: String?
+    @State private var preferredStoreID: String?
     @State private var code = ""
     @State private var manualEntryOpen = false
     @State private var preview: [String: Any]?
@@ -42,8 +113,14 @@ struct NativeCouponVerificationView: View {
     @State private var checkoutSummary = ""
     @State private var checkoutScanDeadline: Date?
     @State private var checkoutScanExpired = false
-    @State private var checkoutOrders = [[String: Any]]()
+    @State private var checkoutOrders: [NativeRecentCheckout] = []
+    @State private var checkoutListError: String?
+    @State private var checkoutListLoading = false
+    @State private var checkoutOrdersOpen = false
+    @State private var checkoutListRequest = 0
+    @State private var checkoutAccessRevision = 0
     @State private var checkoutOrder: [String: Any]?
+    @State private var checkoutOrderStatusNotice: String?
     @State private var records: [[String: Any]] = []
     @State private var recordPage = 1
     @State private var recordTotal = 0
@@ -86,10 +163,17 @@ struct NativeCouponVerificationView: View {
     @State private var receiptRequestSequence = 0
     @State private var pendingManualIds: [String] = []
     @State private var manualRecoveryMessage: String?
+    @State private var manualReceiptNumber: String?
     @State private var manualRecoveryTask: Task<Void, Never>?
     @State private var verificationVisible = false
 
     private var selectedStore: [String: Any]? { stores.first { ($0["Id"] as? String) == selectedStoreId } }
+    private var canReadStoreCheckoutOrders: Bool { selectedStore?["CanReadStoreCheckoutOrders"] as? Bool == true }
+    private var checkoutScope: CheckoutScope? {
+        guard let principal, selectedStore?["CanReadCheckout"] as? Bool == true else { return nil }
+        return CheckoutScope(principal: principal, merchant: selectedMerchantId, store: selectedStoreId,
+                             includeStore: canReadStoreCheckoutOrders)
+    }
     private var selectedMerchant: [String: Any]? { merchants.first { ($0["Id"] as? String) == selectedMerchantId } }
     private var canRedeem: Bool { selectedStore?["CanRedeem"] as? Bool == true }
     private var productRestricted: Bool { preview?["ProductRestricted"] as? Bool == true }
@@ -107,7 +191,7 @@ struct NativeCouponVerificationView: View {
         return NativeManualCouponRecovery(principal: principal, merchantId: selectedMerchantId, storeId: selectedStoreId)
     }
     var body: some View {
-        NavigationStack {
+        Group {
             ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -149,6 +233,13 @@ struct NativeCouponVerificationView: View {
                                     } label: { selectionLabel("门店", selected: stores.first { $0["Id"] as? String == selectedStoreId }?["Name"] as? String ?? "选择门店") }
                                     .disabled(loading || previewing || confirming)
                                 }
+                                if !loading && selectedStoreId.isEmpty, let error {
+                                    Text(error).font(.footnote).foregroundStyle(.red)
+                                }
+                                if selectedStoreId.isEmpty, preferredStoreID != nil {
+                                    Button("重新核对门店授权") { revision += 1 }
+                                        .disabled(loading || confirming)
+                                }
                             }
                             if merchantPage * 50 < merchantTotal {
                                 Button(merchantMoreLoading ? "正在加载商户…" : "加载更多商户（\(merchants.count)/\(merchantTotal)）") {
@@ -159,17 +250,20 @@ struct NativeCouponVerificationView: View {
                             if let merchantMoreError { Text(merchantMoreError).font(.footnote).foregroundStyle(.red) }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    if !featureOpen && !merchants.isEmpty {
+                    if !ordersOnly && !featureOpen && !merchants.isEmpty {
                         Button("暂不可核销 · 查看状态") { showFeatureStatus = true }
                             .font(.subheadline)
                     }
-                    if selectedStore?["CanRead"] as? Bool == true {
-                        Button("查看核销记录") { scroll.scrollTo("coupon-records", anchor: .top) }
+                    if !ordersOnly && selectedStore?["CanRead"] as? Bool == true {
+                        Button("查看核销记录") {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                scroll.scrollTo("coupon-records", anchor: .top)
+                            }
+                        }
                             .buttonStyle(.bordered)
                     }
-                    manualRecoveryPanel
-                    if selectedStore?["CanReadCheckout"] as? Bool == true { checkoutOrdersPanel }
-                    if featureOpen && canRedeem {
+                    if !ordersOnly { manualRecoveryPanel }
+                    if !ordersOnly && featureOpen && canRedeem {
                         VStack(alignment: .leading, spacing: 14) {
                             verificationEntry.id("coupon-scan")
                             if let preview {
@@ -253,7 +347,9 @@ struct NativeCouponVerificationView: View {
                         .textFieldStyle(.roundedBorder).frame(maxWidth: .infinity, alignment: .leading).padding(16)
                         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
                     }
-                    if selectedStore?["CanRead"] as? Bool == true {
+                    if selectedStore?["CanReadCheckout"] as? Bool == true { checkoutOrdersPanel }
+                    else if ordersOnly && selectedStore != nil { Text("当前门店没有现场订单查询权限。") }
+                    if !ordersOnly && selectedStore?["CanRead"] as? Bool == true {
                         GroupBox("核销记录") {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack { Text("共 \(recordTotal) 条").font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.muted); Spacer()
@@ -284,8 +380,28 @@ struct NativeCouponVerificationView: View {
             }
             }
             .background(Brand.background)
-            .navigationTitle("平台消费券核销").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } } }
+            .disabled(refundBusy)
+            .navigationTitle(ordersOnly ? "订单管理与退款" : "平台消费券核销").navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(isPresented: $checkoutOrdersOpen) {
+                NativeCouponCheckoutOrdersView(
+                    orders: $checkoutOrders,
+                    error: $checkoutListError,
+                    loading: $checkoutListLoading,
+                    onRefresh: { await loadCheckoutOrders() },
+                    onSuspend: { checkoutListRequest += 1; checkoutOrders = [] },
+                    onLookup: { try await lookupCheckoutOrder($0) },
+                    onSelect: { row in
+                        guard checkoutOrdersOpen, let scope = checkoutScope,
+                              row["StoreId"] as? String == scope.store,
+                              row["MerchantId"] as? String == scope.merchant else { return false }
+                        checkoutOrder = row
+                        refundError = nil
+                        checkoutRefresh += 1
+                        checkoutOrderStatusNotice = nil
+                        return true
+                    }
+                )
+            }
             .confirmationDialog(requiresCheckout ? "生成待支付单？" : "确认核销这张平台消费券？",
                                 isPresented: $confirmDialog, titleVisibility: .visible) {
                 Button(requiresCheckout ? "生成订单" : "确认核销") { Task { await confirmRedemption() } }
@@ -298,12 +414,12 @@ struct NativeCouponVerificationView: View {
                 try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
                 if !Task.isCancelled { checkoutScanExpired = true }
             }
-            .task(id: "\(principal ?? "")-\(selectedMerchantId)-\(selectedStoreId)") {
-                checkoutOrders = []; checkoutOrder = nil
-                await loadCheckoutOrders()
+            .onChange(of: checkoutScope) { _, _ in
+                clearCheckoutAccess()
+                checkoutListError = nil
             }
-            .task(id: "\(scenePhase)-\(checkoutOrder?["Id"] as? String ?? "")") {
-                if scenePhase == .active { await watchStoreCheckout() }
+            .task(id: "\(checkoutRefresh)-\(refundBusy)-\(scenePhase)-\(principal ?? "")-\(selectedMerchantId)-\(selectedStoreId)-\(canReadStoreCheckoutOrders)-\(selectedStore?["CanReadCheckout"] as? Bool == true)-\(checkoutOrder?["Id"] as? String ?? "")") {
+                if scenePhase == .active && !refundBusy { await watchStoreCheckout() }
             }
             .sheet(isPresented: $scannerOpen, onDismiss: finishCouponScan) {
                 NativeActivityQrScanner(inputLabel: "消费券码", onCode: { value in
@@ -378,6 +494,7 @@ struct NativeCouponVerificationView: View {
                 merchantRequestSequence += 1
                 recordRequestSequence += 1; previewRequestSequence += 1
                 merchants = []; stores = []; records = []; preview = nil; selectedMerchantId = ""; selectedStoreId = ""
+                preferredMerchantID = nil; preferredStoreID = nil
                 merchantSearch = ""; merchantQuery = ""; merchantPage = 0; merchantTotal = 0
                 merchantMoreLoading = false; merchantMoreError = nil
                 code = ""; orderReference = ""; actualAmount = ""; eligibleAmount = ""; actualProductIds = []; error = nil
@@ -421,6 +538,7 @@ struct NativeCouponVerificationView: View {
                         }.disabled(confirming)
                     }
                     if let manualRecoveryMessage {
+                        if let manualReceiptNumber { CopyOrderNumber(manualReceiptNumber, prefix: "交易单号 ") }
                         Text(manualRecoveryMessage).font(.subheadline).foregroundStyle(Brand.ink)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -430,18 +548,19 @@ struct NativeCouponVerificationView: View {
 
     @MainActor private func resetManualRecovery() {
         manualRecoveryTask?.cancel(); manualRecoveryTask = nil
-        pendingManualIds = []; manualRecoveryMessage = nil
+        pendingManualIds = []; manualReceiptNumber = nil; manualRecoveryMessage = nil
     }
 
     @MainActor private func loadManualAttempts() {
         do { pendingManualIds = try manualRecovery?.read() ?? [] }
-        catch { pendingManualIds = []; manualRecoveryMessage = "待核对记录暂时无法读取。" }
+        catch { pendingManualIds = []; manualReceiptNumber = nil; manualRecoveryMessage = "待核对记录暂时无法读取。" }
     }
 
     @MainActor private func checkManualReceipt(_ id: String) {
         guard manualRecoveryTask == nil, !confirming, pendingManualIds.contains(id),
               let principal, let recovery = manualRecovery, let path = recovery.receiptPath(id) else { return }
-        manualRecoveryMessage = nil
+        let accessRevision = checkoutAccessRevision
+        manualReceiptNumber = nil; manualRecoveryMessage = nil
         manualRecoveryTask = Task {
             @MainActor func isCurrent() -> Bool {
                 !Task.isCancelled && verificationVisible && self.principal == principal && manualRecovery == recovery
@@ -452,20 +571,26 @@ struct NativeCouponVerificationView: View {
                                                                     requireExplicitResponse: true)
                 guard isCurrent() else { return }
                 if result is NSNull {
+                    guard checkoutAccessRevision == accessRevision else { return }
                     let path = "/api/JHCTICouponClaim/GetMyStoreCheckoutReceipt?merchantId=\(recovery.merchantId)&storeId=\(recovery.storeId)&requestId=\(id)"
                     let checkout = try await MobileAPI(store: store).get(path, authenticated: true, expectedPrincipal: principal,
                                                                        requireExplicitResponse: true)
-                    guard isCurrent() else { return }
-                    if let receipt = checkout as? [String: Any], let receiptId = receipt["Id"] as? String, validId(receiptId),
-                       receipt["StoreId"] as? String == recovery.storeId, receipt["MerchantId"] as? String == recovery.merchantId,
-                       receipt["OrderReference"] as? String == "HC\(receiptId)", receipt["SubmissionRequestId"] as? String == id {
-                        try recovery.forget(id)
-                        loadManualAttempts()
-                        if requestId == id { clearPreview(); code = ""; error = nil }
-                        checkoutOrder = receipt
-                    } else {
-                        manualRecoveryMessage = "暂未查到核销结果，已保留原提交编号。"
+                    guard isCurrent(), checkoutAccessRevision == accessRevision else { return }
+                    if checkout is NSNull {
+                        manualReceiptNumber = nil; manualRecoveryMessage = "暂未查到核销结果，已保留原提交编号。"
+                        return
                     }
+                    guard let receipt = checkout as? [String: Any], let receiptId = receipt["Id"] as? String, validId(receiptId),
+                          receipt["SubmissionRequestId"] as? String == id,
+                          validatedStoreCheckoutStatus(receipt, id: receiptId,
+                                                       merchantId: recovery.merchantId, storeId: recovery.storeId) != nil else {
+                        throw MobileAPIError.unavailable("现场支付回执与原提交不一致，已保留原提交编号。")
+                    }
+                    try recovery.forget(id)
+                    loadManualAttempts()
+                    if requestId == id { clearPreview(); code = ""; error = nil }
+                    checkoutOrder = receipt
+                    checkoutOrderStatusNotice = nil
                     return
                 }
                 guard let receipt = NativeManualCouponReceipt(response: result, scope: recovery, requestId: id) else {
@@ -475,10 +600,12 @@ struct NativeCouponVerificationView: View {
                 loadManualAttempts()
                 if requestId == id { clearPreview(); code = ""; error = nil }
                 let status = receipt.status == "Reversed" ? "已撤销" : "已核销，优惠 ¥\(NSDecimalNumber(decimal: receipt.discount).stringValue)"
-                manualRecoveryMessage = "交易单号 \(receipt.orderReference) \(status)。"
+                manualReceiptNumber = receipt.orderReference
+                manualRecoveryMessage = "\(status)。"
                 if selectedStore?["CanRead"] as? Bool == true { startLoadingRecords(page: 1) }
             } catch {
-                if isCurrent() { manualRecoveryMessage = error.localizedDescription }
+                guard isCurrent(), checkoutAccessRevision == accessRevision else { return }
+                if !handleStoreAccessDenied(error) { manualReceiptNumber = nil; manualRecoveryMessage = error.localizedDescription }
             }
         }
     }
@@ -603,29 +730,100 @@ struct NativeCouponVerificationView: View {
         return true
     }
 
+    @MainActor private func refundCheckout(id: String, amount: Decimal, reason: String) async {
+        guard !refundBusy, scenePhase == .active, let scope = checkoutScope,
+              checkoutOrder?["Id"] as? String == id, checkoutOrder?["CanRefundCheckout"] as? Bool == true,
+              amount > 0, storeCheckoutAmount(checkoutOrder?["PayableAmount"]) == amount else { return }
+        let revision = checkoutAccessRevision
+        func current() -> Bool {
+            checkoutScope == scope && checkoutAccessRevision == revision && checkoutOrder?["Id"] as? String == id
+        }
+        refundBusy = true
+        refundError = nil
+        defer { refundBusy = false }
+        do {
+            let result = try await MobileAPI(store: store).post("/api/JHCTICouponClaim/RefundCheckout",
+                body: ["MerchantId": scope.merchant, "StoreId": scope.store, "RedemptionId": id, "Reason": reason],
+                authenticated: true, expectedPrincipal: scope.principal, timeoutInterval: 60, canRefresh: false,
+                requireExplicitResponse: true)
+            guard current() else { return }
+            guard let row = result as? [String: Any],
+                  let state = validatedStoreCheckoutStatus(row, id: id, merchantId: scope.merchant, storeId: scope.store),
+                  storeCheckoutAmount(row["PayableAmount"]) == amount,
+                  state == "Reversed" || isStoreCheckoutRefundPending(row) else {
+                throw MobileAPIError.unavailable("退款回执待核对")
+            }
+            checkoutOrder = row
+        } catch {
+            guard current(), !handleStoreAccessDenied(error) else { return }
+            refundError = "退款结果待核对，请刷新原订单。"
+        }
+    }
+
+    @ViewBuilder private func refundPanel(_ row: [String: Any]) -> some View {
+        if let id = row["Id"] as? String, let amount = storeCheckoutAmount(row["PayableAmount"]) {
+            Text("\(storeCheckoutAmountLabel(row)) ¥\(NSDecimalNumber(decimal: amount).stringValue)")
+            if let refundError { Text(refundError).foregroundStyle(.red) }
+            if row["Status"] as? String == "Redeemed" && (row["RefundRequestedAt"] == nil || row["RefundRequestedAt"] is NSNull) {
+                if row["CanRefundCheckout"] as? Bool != true || row["PaymentProvider"] as? String != "wechat" {
+                    Text(row["CheckoutRefundRestriction"] as? String ?? "请刷新订单核对退款权限。")
+                } else if refundError == nil && checkoutOrderStatusNotice == nil {
+                    NativeCheckoutRefundForm(id: id, amount: amount) { reason in
+                        Task { await refundCheckout(id: id, amount: amount, reason: reason) }
+                    }.id(id)
+                }
+            }
+            Button(refundBusy ? "正在提交…" : "刷新订单状态") {
+                checkoutOrderStatusNotice = "正在核对订单…"
+                refundError = nil
+                checkoutRefresh += 1
+            }
+        }
+    }
+
     private var checkoutOrdersPanel: some View {
         GroupBox("现场支付") {
             VStack(alignment: .leading, spacing: 8) {
+                Text(canReadStoreCheckoutOrders
+                     ? "可查看门店最近 10 分钟内的订单，也可按原订单号查询。"
+                     : "可查看本人最近 10 分钟内生成的订单，也可按原订单号查询。")
+                    .font(.system(size: NativeTypography.size(13))).foregroundStyle(Brand.muted)
                 if let checkoutOrder {
-                    Text(storeCheckoutLabel(checkoutOrder)).font(.headline).foregroundStyle(Brand.primary)
-                    Text("订单 \(checkoutOrder["OrderReference"] as? String ?? "—") · 应付 ¥\(money(checkoutOrder["PayableAmount"]) ?? "—")")
+                    CopyOrderNumber(checkoutOrder["OrderReference"] as? String ?? "", prefix: "当前订单 ", suffix: " · \(storeCheckoutLabel(checkoutOrder))")
+                        .font(.system(size: NativeTypography.size(13))).foregroundStyle(Brand.ink)
                 }
-                ForEach(checkoutOrders.indices, id: \.self) { index in
-                    let row = checkoutOrders[index]
-                    Button("\(row["OrderReference"] as? String ?? "现场订单") · \(storeCheckoutLabel(row))") {
-                        checkoutOrder = row
-                    }
+                if ordersOnly, let checkoutOrder { refundPanel(checkoutOrder) }
+                if let checkoutOrderStatusNotice {
+                    Text(checkoutOrderStatusNotice)
+                        .font(.system(size: NativeTypography.size(13))).foregroundStyle(Brand.muted)
                 }
-                Button("刷新现场订单") { Task { await loadCheckoutOrders() } }
+                Button("查询现场支付订单") {
+                    guard checkoutScope != nil else { return }
+                    checkoutOrdersOpen = true
+                }
+                .buttonStyle(.bordered).tint(Brand.primary)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private func storeCheckoutLabel(_ order: [String: Any]) -> String {
+        if isStoreCheckoutRefundPending(order) { return "退款处理中" }
         if order["PaymentClosePending"] as? Bool == true || order["PaymentPreparationPending"] as? Bool == true { return "支付结果确认中" }
         let state = order["Status"] as? String ?? ""
-        return ["PendingPayment": "等待顾客支付", "Redeemed": "已支付，消费券已核销", "Closed": "订单已关闭",
-                "Reversed": "已退款"][state] ?? state
+        return ["PendingPayment": "正在支付", "Redeemed": "已支付，消费券已核销", "Closed": "已关闭",
+                "Reversed": "已取消 / 已退款"][state] ?? state
+    }
+
+    private func validatedStoreCheckoutStatus(_ row: [String: Any], id: String, merchantId: String, storeId: String) -> String? {
+        guard row["Id"] as? String == id, row["OrderReference"] as? String == "HC\(id)",
+              row["MerchantId"] as? String == merchantId, row["StoreId"] as? String == storeId,
+              let status = row["Status"] as? String,
+              ["PendingPayment", "Redeemed", "Closed", "Reversed"].contains(status),
+              let actual = storeCheckoutAmount(row["ActualAmount"]),
+              let discount = storeCheckoutAmount(row["DiscountAmount"]),
+              let payable = storeCheckoutAmount(row["PayableAmount"]),
+              payable > 0, actual - discount == payable else { return nil }
+        return status
     }
 
     private func validStoreCheckoutReceipt(_ receipt: [String: Any], checkout: Bool, manualReference: String, payable: Decimal) -> Bool {
@@ -639,34 +837,148 @@ struct NativeCouponVerificationView: View {
             && receipt["OrderReference"] as? String == "HC\(id)" && decimal(receipt["PayableAmount"]) == payable
     }
 
+    @MainActor private func clearCheckoutAccess() {
+        // 废弃权限失效前发出的查询，避免迟到的成功回执恢复旧订单。
+        checkoutAccessRevision += 1
+        checkoutListRequest += 1
+        checkoutOrdersOpen = false
+        checkoutOrders = []
+        checkoutOrder = nil
+        refundError = nil
+        checkoutOrderStatusNotice = nil
+        checkoutListLoading = false
+    }
+
+    @MainActor private func handleStoreAccessDenied(_ cause: Error) -> Bool {
+        let status = (cause as? MobileAPIError)?.httpStatusCode
+        guard status == 401 || status == 403 else { return false }
+        // 本机待核对编号仍属于原门店，可在恢复授权后重新查询。
+        preferredMerchantID = selectedMerchantId; preferredStoreID = selectedStoreId
+        selectedStoreId = ""; stores = []
+        recordRequestSequence += 1; records = []; recordPage = 1; recordTotal = 0
+        receiptRequestSequence += 1; receiptImage = nil; receiptLoadingId = nil; receiptError = nil
+        recordReadTask?.cancel(); recordReadTask = nil
+        previewReadTask?.cancel(); previewReadTask = nil; previewing = false
+        scannerOpen = false; scannerScope = nil; scannerSessionToken = ""; pendingCouponScan = nil
+        confirmDialog = false; code = ""; clearPreview()
+        resetManualRecovery(); clearCheckoutAccess()
+        loading = false; error = cause.localizedDescription
+        return true
+    }
+
     @MainActor private func loadCheckoutOrders() async {
-        guard let principal, selectedStore?["CanReadCheckout"] as? Bool == true else { return }
-        let merchant = selectedMerchantId, storeId = selectedStoreId
+        guard scenePhase == .active else { return }
+        guard let scope = checkoutScope else {
+            checkoutListLoading = false
+            checkoutListError = "请重新选择已授权的门店。"
+            return
+        }
+        let merchant = scope.merchant, storeId = scope.store
+        checkoutListRequest += 1
+        let request = checkoutListRequest
+        checkoutOrders = []
+        checkoutListLoading = true
+        checkoutListError = nil
+        defer { if checkoutListRequest == request { checkoutListLoading = false } }
         do {
-            let rows = try await MobileAPI(store: store).get("/api/JHCTICouponClaim/GetMyStoreCheckouts?merchantId=\(merchant)&storeId=\(storeId)",
-                authenticated: true, expectedPrincipal: principal) as? [[String: Any]]
-            guard !Task.isCancelled, self.principal == principal, selectedMerchantId == merchant, selectedStoreId == storeId else { return }
-            checkoutOrders = (rows ?? []).filter { validId($0["Id"]) && $0["StoreId"] as? String == storeId && $0["MerchantId"] as? String == merchant }
-        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            let requestedAt = ContinuousClock.now
+            guard let rows = try await MobileAPI(store: store).get("/api/JHCTICouponClaim/GetMyStoreCheckouts?merchantId=\(merchant)&storeId=\(storeId)&recentOnly=true&includeStore=\(scope.includeStore)",
+                authenticated: true, expectedPrincipal: scope.principal, requireExplicitResponse: true) as? [[String: Any]] else {
+                throw MobileAPIError.unavailable("订单列表信息异常，暂不能显示；这不代表某笔订单失效。请刷新重试。")
+            }
+            guard !Task.isCancelled, scenePhase == .active, checkoutListRequest == request, checkoutScope == scope else { return }
+            guard rows.count <= 20 else {
+                throw MobileAPIError.unavailable("订单列表信息异常，暂不能显示；这不代表某笔订单失效。请刷新重试。")
+            }
+            let businessTime = DateFormatter()
+            businessTime.locale = Locale(identifier: "en_US_POSIX")
+            businessTime.timeZone = TimeZone(identifier: "Asia/Shanghai")
+            businessTime.dateFormat = "yyyy-MM-dd HH:mm"
+            var ids = Set<String>()
+            let recent = try rows.map { row in
+                guard let id = row["Id"] as? String, validId(id), ids.insert(id).inserted,
+                      validatedStoreCheckoutStatus(row, id: id, merchantId: merchant, storeId: storeId) != nil,
+                      let createdAt = nativeBusinessTimestamp(row["CreatedAt"]),
+                      let remaining = row["RecentListRemainingMilliseconds"] as? Int, (1...600_000).contains(remaining) else {
+                    throw MobileAPIError.unavailable("订单列表信息异常，暂不能显示；这不代表某笔订单失效。请刷新重试。")
+                }
+                // 以请求起点计算展示期限，网络传输耗时不能延长订单可见时间。
+                return NativeRecentCheckout(id: id, row: row, createdAt: businessTime.string(from: createdAt),
+                                            expiresAt: requestedAt.advanced(by: .milliseconds(remaining)))
+            }
+            let now = ContinuousClock.now
+            checkoutOrders = recent.filter { $0.expiresAt > now }
+        } catch {
+            guard !Task.isCancelled, scenePhase == .active, checkoutListRequest == request, checkoutScope == scope else { return }
+            if !handleStoreAccessDenied(error) { checkoutListError = error.localizedDescription }
+        }
+    }
+
+    @MainActor private func lookupCheckoutOrder(_ input: String) async throws -> [String: Any] {
+        let reference = input.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let id = String(reference.dropFirst(2))
+        guard reference.hasPrefix("HC"), let number = Int64(id), number > 0, String(number) == id else {
+            throw MobileAPIError.unavailable("请输入以 HC 开头的完整原订单号。")
+        }
+        guard let scope = checkoutScope else {
+            throw MobileAPIError.unavailable("请重新选择已授权的门店。")
+        }
+        let merchant = scope.merchant, storeId = scope.store
+        let revision = checkoutAccessRevision
+        let result: Any
+        do {
+            result = try await MobileAPI(store: store).get("/api/JHCTICouponClaim/GetMyStoreCheckout?id=\(id)&merchantId=\(merchant)&storeId=\(storeId)&includeStore=\(scope.includeStore)",
+                authenticated: true, expectedPrincipal: scope.principal, requireExplicitResponse: true)
+        } catch {
+            guard !Task.isCancelled, checkoutScope == scope, checkoutAccessRevision == revision else { throw CancellationError() }
+            if handleStoreAccessDenied(error) { throw CancellationError() }
+            throw error
+        }
+        try Task.checkCancellation()
+        guard checkoutScope == scope, checkoutAccessRevision == revision else { throw CancellationError() }
+        guard let row = result as? [String: Any],
+              validatedStoreCheckoutStatus(row, id: id, merchantId: merchant, storeId: storeId) != nil else {
+            throw MobileAPIError.unavailable("现场订单回执无法确认，请核对原订单号和门店后重试。")
+        }
+        return row
     }
 
     @MainActor private func watchStoreCheckout() async {
-        guard let principal, let id = checkoutOrder?["Id"] as? String, validId(id),
-              selectedStore?["CanReadCheckout"] as? Bool == true else { return }
-        let merchant = selectedMerchantId, storeId = selectedStoreId
+        guard let scope = checkoutScope, let id = checkoutOrder?["Id"] as? String, validId(id) else { return }
+        let merchant = scope.merchant, storeId = scope.store
+        let revision = checkoutAccessRevision
         repeat {
-            var interval = 2500
+            guard let previous = checkoutOrder else { return }
+            let refundPending = isStoreCheckoutRefundPending(previous)
+            var interval = refundPending ? 15_000 : 2_500
             do {
-                let result = try await MobileAPI(store: store).get("/api/JHCTICouponClaim/GetStoreCheckout?id=\(id)&merchantId=\(merchant)&storeId=\(storeId)",
-                    authenticated: true, expectedPrincipal: principal) as? [String: Any]
-                guard !Task.isCancelled, self.principal == principal, selectedMerchantId == merchant,
-                      selectedStoreId == storeId, checkoutOrder?["Id"] as? String == id else { return }
-                if let result, result["Id"] as? String == id, result["StoreId"] as? String == storeId,
-                   result["MerchantId"] as? String == merchant {
-                    checkoutOrder = result
-                    if result["Status"] as? String != "PendingPayment" { await loadCheckoutOrders(); return }
+                let result = try await MobileAPI(store: store).get("/api/JHCTICouponClaim/GetMyStoreCheckout?id=\(id)&merchantId=\(merchant)&storeId=\(storeId)&includeStore=\(scope.includeStore)",
+                    authenticated: true, expectedPrincipal: scope.principal, requireExplicitResponse: true) as? [String: Any]
+                guard !Task.isCancelled, scenePhase == .active, checkoutScope == scope, checkoutAccessRevision == revision,
+                      checkoutOrder?["Id"] as? String == id else { return }
+                guard let result, let status = validatedStoreCheckoutStatus(result, id: id, merchantId: merchant, storeId: storeId) else {
+                    throw MobileAPIError.unavailable("现场订单回执无效")
                 }
-            } catch { interval = 5000 }
+                if refundPending, status != "Reversed", !isStoreCheckoutRefundPending(result) {
+                    throw MobileAPIError.unavailable("现场订单退款状态待确认")
+                }
+                checkoutOrder = result
+                checkoutOrderStatusNotice = nil
+                if isStoreCheckoutRefundPending(result) { interval = 15_000 }
+                else if status != "PendingPayment" { return }
+            } catch {
+                guard !Task.isCancelled, scenePhase == .active, checkoutScope == scope, checkoutAccessRevision == revision,
+                      checkoutOrder?["Id"] as? String == id else { return }
+                let status = (error as? MobileAPIError)?.httpStatusCode
+                if handleStoreAccessDenied(error) { return }
+                if status == 404 {
+                    checkoutOrder = nil
+                    checkoutOrderStatusNotice = "当前订单已无法查询，请核对原订单号。"
+                    return
+                }
+                checkoutOrderStatusNotice = "暂未确认最新状态，正在重试。"
+                interval = max(interval, 5_000)
+            }
             try? await Task.sleep(for: .milliseconds(interval))
         } while !Task.isCancelled
     }
@@ -706,7 +1018,7 @@ struct NativeCouponVerificationView: View {
                   store.session?.accessToken == token, featureOpen, canRedeem, preview != nil else { return }
             receiptPhotoTask = nil
             receiptPhoto = data
-            if data == nil { error = "无法读取或压缩小票照片，请重新选择。" }
+            if data == nil { error = "无法读取或压缩小票照片，或压缩后仍超过 5 MB，请重新选择。" }
         }
     }
 
@@ -737,7 +1049,8 @@ struct NativeCouponVerificationView: View {
             context.cgContext.fill(rect)
             image.draw(in: rect)
         }
-        return jpeg.isEmpty || jpeg.count > 5 * 1024 * 1024 ? nil : jpeg
+        guard !jpeg.isEmpty, jpeg.count <= 5 * 1024 * 1024 else { return nil }
+        return jpeg
     }
 
     private var confirmationAmountSummary: String {
@@ -762,7 +1075,7 @@ struct NativeCouponVerificationView: View {
 
     private func recordCard(_ row: [String: Any]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack { Text("交易单号 \(row["OrderReference"] as? String ?? "—")").font(.system(size: NativeTypography.size(14), weight: .medium)); Spacer()
+            HStack { CopyOrderNumber(row["OrderReference"] as? String ?? "", prefix: "交易单号 "); Spacer()
                 Text(row["Status"] as? String == "Redeemed" ? "已核销" : "已撤销").font(.system(size: NativeTypography.size(12))).foregroundStyle(Brand.primary) }
             Text("交易 ¥\(money(row["ActualAmount"]) ?? "—") · 优惠 ¥\(money(row["DiscountAmount"]) ?? "—")")
                 .font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.ink)
@@ -810,14 +1123,14 @@ struct NativeCouponVerificationView: View {
             guard receiptRequestSequence == sequence,
                   store.session.map({ api.nativeTourismPrincipal($0.accessToken) }) == principal,
                   selectedMerchantId == merchantId, selectedStoreId == storeId else { return }
-            receiptError = error.localizedDescription
+            if !handleStoreAccessDenied(error) { receiptError = error.localizedDescription }
         }
     }
 
     @MainActor private func startMerchantSearch() {
         guard !loading, !previewing, !confirming else { return }
         let keyword = String(merchantSearch.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
-        Task { await loadData(keyword: keyword) }
+        Task { await loadData(keyword: keyword, searching: true) }
     }
 
     private func encodedMerchantQuery(_ keyword: String) -> String {
@@ -846,8 +1159,9 @@ struct NativeCouponVerificationView: View {
         return (rows, total)
     }
 
-    @MainActor private func loadData(keyword: String = "") async {
-        let previousMerchantId = selectedMerchantId
+    @MainActor private func loadData(keyword: String = "", searching: Bool = false) async {
+        let preferredMerchant = preferredMerchantID ?? initialMerchantID
+        let requestedMerchant = searching ? nil : preferredMerchant
         merchantListSequence += 1
         let sequence = merchantListSequence
         merchantPageTask?.cancel(); merchantPageTask = nil
@@ -868,18 +1182,32 @@ struct NativeCouponVerificationView: View {
             guard !Task.isCancelled, merchantListSequence == sequence, principal == expectedPrincipal else { return }
             featureOpen = status?["IsEnabled"] as? Bool == true
             if !featureOpen { clearPreview(); code = "" }
-            let query = encodedMerchantQuery(keyword)
-            guard let page = try await MobileAPI(store: store).get("/api/JHCTICouponClaim/GetRedemptionMerchantOptions?page=1&pageSize=50&keyword=\(query)",
+            var query = "page=1&pageSize=50&keyword=\(encodedMerchantQuery(keyword))"
+            if let requestedMerchant {
+                guard validId(requestedMerchant) else { throw MobileAPIError.unavailable("工作台商户编号无效。") }
+                query += "&merchantId=\(requestedMerchant)"
+            }
+            guard let page = try await MobileAPI(store: store).get("/api/JHCTICouponClaim/GetRedemptionMerchantOptions?\(query)",
                       authenticated: true, expectedPrincipal: expectedPrincipal) as? [String: Any],
                   merchantListSequence == sequence, principal == expectedPrincipal else {
                 throw MobileAPIError.unavailable("核销商户回执无效，请重试。")
             }
+            try Task.checkCancellation()
             let (rows, total) = try readMerchantPage(page, page: 1)
+            if let requestedMerchant, total > 1 || rows.contains(where: { $0["Id"] as? String != requestedMerchant }) {
+                throw MobileAPIError.unavailable("核销商户授权回执与所选商户不符，请重试。")
+            }
             merchantQuery = keyword; merchantPage = 1; merchantTotal = total
             merchants = rows
-            let selected = rows.first { $0["Id"] as? String == previousMerchantId } ?? rows.first
-            if let selected { await selectMerchant(selected) }
-            else { error = keyword.isEmpty ? "当前账号没有可读取或核销的平台消费券商户授权。" : "没有找到有核销授权的商户。" }
+            let selected: [String: Any]?
+            if let preferredMerchant {
+                selected = rows.first { $0["Id"] as? String == preferredMerchant }
+            } else {
+                selected = rows.first
+            }
+            if let selected { await selectMerchant(selected, preservingStore: true) }
+            else if requestedMerchant != nil { error = "原商户的核销授权已变化，请查询并选择已授权商户。" }
+            else if rows.isEmpty { error = searching ? "没有找到有核销授权的商户。" : "当前账号没有可读取或核销的平台消费券商户授权。" }
         } catch {
             guard !Task.isCancelled, merchantListSequence == sequence else { return }
             if principal == expectedPrincipal { self.error = error.localizedDescription }
@@ -924,8 +1252,10 @@ struct NativeCouponVerificationView: View {
         }
     }
 
-    @MainActor private func selectMerchant(_ merchant: [String: Any]) async {
+    @MainActor private func selectMerchant(_ merchant: [String: Any], preservingStore: Bool = false) async {
         guard let expectedPrincipal = principal, let merchantId = merchant["Id"] as? String else { return }
+        let requestedStore = preservingStore && preferredMerchantID == merchantId ? preferredStoreID : nil
+        preferredMerchantID = merchantId; preferredStoreID = requestedStore
         resetManualRecovery()
         recordReadTask?.cancel(); recordReadTask = nil
         previewReadTask?.cancel(); previewReadTask = nil
@@ -943,8 +1273,16 @@ struct NativeCouponVerificationView: View {
             }
             stores = rows.filter { $0["IsEnabled"] as? Bool == true && ($0["CanRead"] as? Bool == true
                 || $0["CanRedeem"] as? Bool == true || $0["CanReadCheckout"] as? Bool == true) }
-            if let storeRow = stores.first(where: { $0["CanRedeem"] as? Bool == true }) ?? stores.first { selectStore(storeRow) }
-            else { loading = false }
+            if let requestedStore {
+                if let storeRow = stores.first(where: { $0["Id"] as? String == requestedStore }) {
+                    selectStore(storeRow)
+                } else {
+                    error = "原门店的核销授权已变化，请重新选择已授权门店。"
+                    loading = false
+                }
+            } else if let storeRow = stores.first(where: { $0["CanRedeem"] as? Bool == true }) ?? stores.first {
+                selectStore(storeRow)
+            } else { loading = false }
         } catch {
             guard !Task.isCancelled else { return }
             if principal == expectedPrincipal, selectedMerchantId == merchantId { self.error = error.localizedDescription; loading = false }
@@ -958,12 +1296,13 @@ struct NativeCouponVerificationView: View {
         recordRequestSequence += 1; previewRequestSequence += 1; previewing = false
         loading = false
         selectedStoreId = row["Id"] as? String ?? ""; preview = nil; code = ""; records = []; recordPage = 1; recordTotal = 0
+        preferredStoreID = selectedStoreId
         loadManualAttempts()
         clearReceiptDraft()
         receiptRequestSequence += 1; receiptImage = nil; receiptLoadingId = nil; receiptError = nil
         orderReference = defaultOrderReference(merchantName: selectedMerchant?["Name"] as? String ?? "")
         resetRequestKey(); error = nil; scanError = nil
-        if row["CanRead"] as? Bool == true { startLoadingRecords(page: 1) }
+        if !ordersOnly && row["CanRead"] as? Bool == true { startLoadingRecords(page: 1) }
     }
 
     @MainActor private func startInspect(scannedCode: String? = nil) {
@@ -976,7 +1315,7 @@ struct NativeCouponVerificationView: View {
     }
 
     @MainActor private func inspect(_ enteredCode: String, preserveTransaction: Bool, previousCheckoutMode: Bool?) async {
-        guard let token = store.session?.accessToken, featureOpen, canRedeem else {
+        guard let expectedPrincipal = principal, featureOpen, canRedeem else {
             previewReadTask = nil; scanError = "请选择具有核销权限的商户门店。"; return
         }
         let normalized = enteredCode.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -990,13 +1329,14 @@ struct NativeCouponVerificationView: View {
         let storeId = selectedStoreId
         previewing = true; preview = nil; error = nil
         defer {
-            if store.session?.accessToken == token, previewRequestSequence == requestSequence { previewing = false }
+            if principal == expectedPrincipal, previewRequestSequence == requestSequence { previewing = false }
             if previewRequestSequence == requestSequence { previewReadTask = nil }
         }
         do {
             let value = try await MobileAPI(store: store).post("/api/JHCTICouponClaim/PreviewRedemption",
-                body: ["CouponCode": normalized, "MerchantId": merchantId, "StoreId": storeId, "AcceptCheckoutScan": true], authenticated: true)
-            guard store.session?.accessToken == token, previewRequestSequence == requestSequence,
+                body: ["CouponCode": normalized, "MerchantId": merchantId, "StoreId": storeId, "AcceptCheckoutScan": true],
+                authenticated: true, expectedPrincipal: expectedPrincipal)
+            guard principal == expectedPrincipal, previewRequestSequence == requestSequence,
                   selectedMerchantId == merchantId, selectedStoreId == storeId,
                   let result = value as? [String: Any],
                   !(result["PreviewToken"] as? String ?? "").isEmpty,
@@ -1020,8 +1360,10 @@ struct NativeCouponVerificationView: View {
             resetRequestKey()
         } catch {
             guard !Task.isCancelled else { return }
-            if store.session?.accessToken == token, previewRequestSequence == requestSequence,
-                selectedMerchantId == merchantId, selectedStoreId == storeId { scanError = error.localizedDescription }
+            if principal == expectedPrincipal, previewRequestSequence == requestSequence,
+               selectedMerchantId == merchantId, selectedStoreId == storeId, !handleStoreAccessDenied(error) {
+                scanError = error.localizedDescription
+            }
         }
     }
 
@@ -1049,6 +1391,7 @@ struct NativeCouponVerificationView: View {
         let eligible = Decimal(string: eligibleAmount.trimmingCharacters(in: .whitespacesAndNewlines))
         let eligibleForDiscount = productRestricted ? eligible! : actual
         let checkout = requiresCheckout
+        let accessRevision = checkoutAccessRevision
         let submittedReceipt = checkout ? nil : receiptPhoto
         var payload: [String: Any] = ["PreviewToken": preview["PreviewToken"] ?? "", "MerchantId": merchantId,
             "StoreId": storeId, "OrderReference": normalizedOrder, "ActualAmount": NSDecimalNumber(decimal: actual),
@@ -1067,7 +1410,8 @@ struct NativeCouponVerificationView: View {
         confirmSequence += 1
         let sequence = confirmSequence
         @MainActor func isCurrent() -> Bool {
-            verificationVisible && confirmSequence == sequence && principal == expectedPrincipal && manualRecovery == recovery && requestId == submittedId
+            verificationVisible && confirmSequence == sequence && principal == expectedPrincipal &&
+                manualRecovery == recovery && requestId == submittedId && (!checkout || checkoutAccessRevision == accessRevision)
         }
         defer { if confirmSequence == sequence { confirming = false } }
         do {
@@ -1096,12 +1440,17 @@ struct NativeCouponVerificationView: View {
             self.preview = nil; code = ""; orderReference = ""; actualAmount = ""; eligibleAmount = ""; actualProductIds = []
             clearReceiptDraft()
             resetRequestKey()
-            if checkout { checkoutOrder = result; await loadCheckoutOrders() }
+            if checkout {
+                checkoutOrder = result
+                checkoutOrderStatusNotice = nil
+            }
             else { error = "核销成功，优惠 ¥\(money(result["DiscountAmount"]) ?? "—")。" }
             if selectedStore?["CanRead"] as? Bool == true { startLoadingRecords(page: 1) }
         } catch {
             guard !Task.isCancelled, isCurrent() else { return }
-            if firstAttempt, let status = (error as? MobileAPIError)?.httpStatusCode, [400, 403, 413, 415, 422].contains(status) {
+            if handleStoreAccessDenied(error) { return }
+            let status = (error as? MobileAPIError)?.httpStatusCode
+            if firstAttempt, let status, [400, 413, 415, 422].contains(status) {
                 forgetManualAttempt(submittedId, recovery: recovery)
                 if checkout && status == 400 &&
                     (error.localizedDescription.contains("动态券码已更新或过期") || error.localizedDescription.contains("动态券码已过期")) {
@@ -1114,7 +1463,7 @@ struct NativeCouponVerificationView: View {
 
     @MainActor private func forgetManualAttempt(_ id: String, recovery: NativeManualCouponRecovery) {
         do { try recovery.forget(id); loadManualAttempts() }
-        catch { manualRecoveryMessage = "本机待核对编号暂时无法清除。" }
+        catch { manualReceiptNumber = nil; manualRecoveryMessage = "本机待核对编号暂时无法清除。" }
     }
 
     @MainActor private func startLoadingRecords(page: Int, append: Bool = false) {
@@ -1125,15 +1474,16 @@ struct NativeCouponVerificationView: View {
     }
 
     @MainActor private func loadRecords(page: Int, append: Bool = false) async {
-        guard let token = store.session?.accessToken, validId(selectedMerchantId), validId(selectedStoreId) else { return }
+        guard let expectedPrincipal = principal, validId(selectedMerchantId), validId(selectedStoreId) else { return }
         recordRequestSequence += 1
         let requestSequence = recordRequestSequence
         let merchantId = selectedMerchantId
         let storeId = selectedStoreId
         loading = true
-        defer { if store.session?.accessToken == token, recordRequestSequence == requestSequence { loading = false } }
+        defer { if principal == expectedPrincipal, recordRequestSequence == requestSequence { loading = false } }
         do {
-            guard let value = try await MobileAPI(store: store).get("/api/JHCTICouponClaim/GetRedemptions?merchantId=\(merchantId)&storeId=\(storeId)&page=\(page)&pageSize=20", authenticated: true) as? [String: Any],
+            guard let value = try await MobileAPI(store: store).get("/api/JHCTICouponClaim/GetRedemptions?merchantId=\(merchantId)&storeId=\(storeId)&page=\(page)&pageSize=20",
+                      authenticated: true, expectedPrincipal: expectedPrincipal) as? [String: Any],
                   let rows = (value["data"] ?? value["Data"]) as? [[String: Any]],
                   let total = (value["dataCount"] ?? value["DataCount"]) as? Int,
                   (value["Page"] ?? value["page"]) as? Int == page,
@@ -1141,7 +1491,7 @@ struct NativeCouponVerificationView: View {
                   let expectedRows = nativeReportExpectedRows(page: page, total: total, pageSize: 20),
                   rows.count == expectedRows,
                   (!append || (total == recordTotal && Int64(records.count) == (Int64(page) - 1) * 20)),
-                  store.session?.accessToken == token, recordRequestSequence == requestSequence,
+                  principal == expectedPrincipal, recordRequestSequence == requestSequence,
                   selectedMerchantId == merchantId, selectedStoreId == storeId,
                   rows.allSatisfy({ validId($0["Id"]) && validId($0["CouponClaimId"])
                     && $0["MerchantId"] as? String == merchantId && $0["StoreId"] as? String == storeId
@@ -1153,8 +1503,10 @@ struct NativeCouponVerificationView: View {
             records = append ? records + rows : rows; recordPage = page; recordTotal = total
         } catch {
             guard !Task.isCancelled else { return }
-            if store.session?.accessToken == token, recordRequestSequence == requestSequence,
-                selectedMerchantId == merchantId, selectedStoreId == storeId { self.error = error.localizedDescription }
+            if principal == expectedPrincipal, recordRequestSequence == requestSequence,
+               selectedMerchantId == merchantId, selectedStoreId == storeId, !handleStoreAccessDenied(error) {
+                self.error = error.localizedDescription
+            }
         }
     }
 
@@ -1228,6 +1580,141 @@ struct NativeCouponVerificationView: View {
     }
     private func money(_ value: Any?) -> String? { decimal(value).map { NSDecimalNumber(decimal: $0).stringValue } }
     private func timeText(_ value: Any?) -> String { (value as? String ?? "—").replacingOccurrences(of: "T", with: " ").prefix(16).description }
+}
+
+private struct NativeCouponCheckoutOrdersView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var orderReference = ""
+    @State private var lookupRequest: String?
+    @State private var lookupError: String?
+    @State private var lookupRevision = 0
+    @State private var refreshRevision = 0
+    @Binding var orders: [NativeRecentCheckout]
+    @Binding var error: String?
+    @Binding var loading: Bool
+    let onRefresh: () async -> Void
+    let onSuspend: () -> Void
+    let onLookup: (String) async throws -> [String: Any]
+    let onSelect: ([String: Any]) -> Bool
+
+    var body: some View {
+        List {
+            Section {
+                Text("显示最近 10 分钟内创建的现场支付订单，按支付状态排序，最多 20 条。")
+                    .font(.system(size: NativeTypography.size(13))).foregroundStyle(Brand.muted)
+                Button("刷新订单") {
+                    loading = true
+                    refreshRevision += 1
+                }.disabled(loading || scenePhase != .active)
+                if loading || scenePhase != .active {
+                    ProgressView("正在读取现场订单…")
+                } else if let error {
+                    Text(error).foregroundStyle(.red)
+                } else if orders.isEmpty {
+                    Text("最近 10 分钟内没有现场支付订单。").foregroundStyle(Brand.muted)
+                }
+            }
+            Section("近期订单") {
+                ForEach(scenePhase == .active && !loading ? orders : []) { order in
+                    let row = order.row
+                    let payable = (row["PayableAmount"] as? String) ?? (row["PayableAmount"] as? NSNumber)?.stringValue ?? "—"
+                    Button {
+                        guard lookupRequest == nil, scenePhase == .active,
+                              order.expiresAt > ContinuousClock.now, onSelect(row) else { return }
+                        dismiss()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Text(Self.statusLabel(row["Status"] as? String, row))
+                                    .font(.system(size: NativeTypography.size(13), weight: .semibold))
+                                    .foregroundStyle(Self.statusColor(row["Status"] as? String))
+                                Spacer()
+                                Text(order.createdAt)
+                                    .font(.caption).foregroundStyle(Brand.muted)
+                            }
+                            CopyOrderNumber(row["OrderReference"] as? String ?? "", suffix: " · \(storeCheckoutAmountLabel(row)) ¥\(payable)")
+                                .font(.system(size: NativeTypography.size(15), weight: .medium)).foregroundStyle(Brand.ink)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 3)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(lookupRequest != nil)
+                }
+            }
+            Section("按原订单号查询") {
+                TextField("以 HC 开头的完整订单号", text: $orderReference)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .disabled(lookupRequest != nil || scenePhase != .active)
+                Button(lookupRequest == nil ? "查询原单" : "正在查询…") {
+                    lookupError = nil
+                    lookupRequest = orderReference
+                    lookupRevision += 1
+                }
+                .disabled(scenePhase != .active || lookupRequest != nil || orderReference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if let lookupError { Text(lookupError).foregroundStyle(.red) }
+            }
+        }
+        .scrollContentBackground(.hidden).background(Brand.background)
+        .navigationTitle("现场支付订单").navigationBarTitleDisplayMode(.inline)
+        .onChange(of: scenePhase) { _, phase in
+            loading = true
+            if phase != .active {
+                // 恢复前台时重新查近期订单，原单号继续保留供操作人再查。
+                onSuspend()
+                lookupRequest = nil
+                lookupError = nil
+                lookupRevision += 1
+            }
+            refreshRevision += 1
+        }
+        .task(id: refreshRevision) {
+            if scenePhase == .active { await onRefresh() }
+        }
+        .task(id: orders.map(\.expiresAt).min()) {
+            guard let expiry = orders.map(\.expiresAt).min() else { return }
+            do { try await Task.sleep(until: expiry, clock: .continuous) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            let now = ContinuousClock.now
+            orders.removeAll { $0.expiresAt <= now }
+        }
+        .task(id: lookupRevision) {
+            guard scenePhase == .active, let lookupRequest else { return }
+            let revision = lookupRevision
+            defer { if lookupRevision == revision { self.lookupRequest = nil } }
+            do {
+                let row = try await onLookup(lookupRequest)
+                try Task.checkCancellation()
+                guard scenePhase == .active, lookupRevision == revision, onSelect(row) else { return }
+                dismiss()
+            } catch {
+                if !Task.isCancelled, !(error is CancellationError) { lookupError = error.localizedDescription }
+            }
+        }
+    }
+
+    private static func statusLabel(_ status: String?, _ row: [String: Any]) -> String {
+        if isStoreCheckoutRefundPending(row) { return "退款处理中" }
+        if row["PaymentClosePending"] as? Bool == true || row["PaymentPreparationPending"] as? Bool == true { return "支付处理中" }
+        return switch status {
+        case "PendingPayment": "正在支付"
+        case "Reversed": "已取消 / 已退款"
+        case "Redeemed": "已支付"
+        case "Closed": "已关闭"
+        default: status ?? "状态未知"
+        }
+    }
+
+    private static func statusColor(_ status: String?) -> Color {
+        switch status {
+        case "PendingPayment": Brand.primary
+        case "Reversed": .orange
+        case "Redeemed": .green
+        default: Brand.muted
+        }
+    }
 }
 
 private struct NativeCouponReceiptCameraPicker: UIViewControllerRepresentable {

@@ -256,7 +256,7 @@ struct NativeBookingOrdersView: View {
             Button { openOrder(id: order["Id"] as? String ?? "") } label: {
                 VStack(alignment: .leading, spacing: 7) {
                 HStack {
-                    Text(order["OrderNo"] as? String ?? name).font(.system(size: NativeTypography.size(14), weight: .semibold))
+                    CopyOrderNumber(order["OrderNo"] as? String ?? "")
                     Spacer()
                     Text(bookingStatus(order["Status"] as? String ?? "", paymentStatus: order["PaymentStatus"] as? String ?? ""))
                         .font(.system(size: NativeTypography.size(14), weight: .semibold)).foregroundStyle(Brand.primary)
@@ -313,7 +313,7 @@ struct NativeBookingOrdersView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 7) {
-                    Text(order["OrderNo"] as? String ?? name).font(.system(size: NativeTypography.size(16), weight: .bold))
+                    CopyOrderNumber(order["OrderNo"] as? String ?? "")
                     Text(name).font(.system(size: NativeTypography.size(14), weight: .medium))
                     Text("状态：\(bookingStatus(order["Status"] as? String ?? "", paymentStatus: order["PaymentStatus"] as? String ?? ""))")
                     Text("金额：\(order["Currency"] as? String ?? "CNY") \(money(order["CashPayableAmount"] ?? order["Amount"]))")
@@ -585,12 +585,16 @@ struct NativeBookingOrdersView: View {
                     if recoveryStorageError { Text("暂时无法读取或保存取消核对记录，请刷新订单后重试。") }
                     if !attempts.isEmpty { Text("待核对的取消").fontWeight(.semibold) }
                     ForEach(attempts) { attempt in
-                        Button(cancellingOrderId == attempt.id ? "正在核对…" : "核对订单编号 \(attempt.id)") {
+                        CopyOrderNumber(attempt.id)
+                        Button(cancellingOrderId == attempt.id ? "正在核对…" : "核对订单") {
                             startRecoveryRead(attempt)
                         }.disabled(loading || !cancellingOrderId.isEmpty || !busyPaymentOrderId.isEmpty)
                     }
                     if let result {
-                        if let orderLabel = result.orderLabel { Text(orderLabel) }
+                        if let orderLabel = result.orderLabel {
+                            let parts = String(orderLabel.dropFirst(3)).components(separatedBy: " · ")
+                            CopyOrderNumber(parts.first ?? "", suffix: " · " + (parts.last ?? ""))
+                        }
                         Text(result.message)
                         if result.canReopen {
                             Button("按最新状态处理") { startRecoveryRead(result.attempt, reopen: true) }

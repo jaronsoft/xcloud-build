@@ -35,6 +35,16 @@ struct JHCTIApp: App {
                 }
             }
             .environmentObject(releases)
+            .task(id: scenePhase) {
+                guard scenePhase == .active, let instance = store.tourismClientInstanceID() else { return }
+                let api = MobileAPI(store: store)
+                while !Task.isCancelled {
+                    _ = try? await api.post("/api/JHCTITourismAuth/Heartbeat",
+                        body: ["Instance": instance, "Terminal": "iOS"], authenticated: store.session != nil,
+                        timeoutInterval: 8, canRefresh: false)
+                    try? await Task.sleep(for: .seconds(30))
+                }
+            }
             .sheet(item: Binding(get: {
                 showingSplash || releases.required != nil ? nil : releases.optional
             }, set: { value in

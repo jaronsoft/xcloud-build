@@ -60,6 +60,15 @@ final class MobileAPI {
     private static var refreshFlights: [ObjectIdentifier: RefreshFlight] = [:]
     private struct RefreshRejected: Error {}
 
+    private static func apiErrorMessage(_ envelope: [String: Any]) -> String? {
+        func read(_ value: Any?) -> String? {
+            guard let object = value as? [String: Any] else { return nil }
+            return ["Msg", "msg", "Message", "message"].compactMap { object[$0] as? String }
+                .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        }
+        return read(envelope) ?? read(envelope["Data"]) ?? read(envelope["data"])
+    }
+
     private static func allowsAPIURL(_ url: URL) -> Bool {
         if url.scheme == "https" { return true }
         #if DEBUG
@@ -110,10 +119,11 @@ final class MobileAPI {
     }
 
     func get(_ path: String, authenticated: Bool = false, expectedPrincipal: String? = nil,
-             timeoutInterval: TimeInterval = 12, requireExplicitResponse: Bool = false) async throws -> Any {
+             timeoutInterval: TimeInterval = 12, requireExplicitResponse: Bool = false,
+             noStore: Bool = false) async throws -> Any {
         try await request(path, method: "GET", body: nil, authenticated: authenticated, canRefresh: true,
                           expectedPrincipal: expectedPrincipal, timeoutInterval: timeoutInterval,
-                          requireExplicitResponse: requireExplicitResponse)
+                          requireExplicitResponse: requireExplicitResponse, noStore: noStore)
     }
 
     func getImage(_ path: String, expectedPrincipal: String) async throws -> Data {
@@ -180,7 +190,7 @@ final class MobileAPI {
         }
         let successes = ["Success", "success"].compactMap { envelope[$0] }
         if !(200..<300).contains(status) || successes.contains(where: { $0 as? Bool == false }) {
-            let message = (envelope["Msg"] ?? envelope["msg"] ?? envelope["Message"] ?? envelope["message"]) as? String
+            let message = Self.apiErrorMessage(envelope)
             throw MobileAPIError.rejected(statusCode: (200..<300).contains(status) ? apiStatus ?? status : status,
                                            message: message ?? "核销及小票上传失败，请核对结果")
         }
@@ -195,8 +205,8 @@ final class MobileAPI {
     }
 
     func delete(_ path: String, authenticated: Bool = false, expectedPrincipal: String? = nil,
-                requireExplicitResponse: Bool = false) async throws -> Any {
-        try await request(path, method: "DELETE", body: nil, authenticated: authenticated, canRefresh: true,
+                requireExplicitResponse: Bool = false, canRefresh: Bool = true) async throws -> Any {
+        try await request(path, method: "DELETE", body: nil, authenticated: authenticated, canRefresh: canRefresh,
                           expectedPrincipal: expectedPrincipal, requireExplicitResponse: requireExplicitResponse)
     }
 
@@ -206,27 +216,63 @@ final class MobileAPI {
                                                        forceRefresh: forceRefresh, allowStale: allowStale) as? [String: Any] else {
             return .unavailable
         }
-        func field(_ pascal: String) -> Any? {
-            let camel = pascal.prefix(1).lowercased() + pascal.dropFirst()
-            let hasPascal = status.keys.contains(pascal)
-            let hasCamel = status.keys.contains(camel)
-            if hasPascal && hasCamel {
-                let left = status[pascal]!
-                let right = status[camel]!
-                if let left = left as? String, let right = right as? String {
-                    if left != right { return nil }
-                } else if let left = left as? NSNumber, let right = right as? NSNumber {
-                    if left != right { return nil }
-                } else {
-                    return nil
-                }
+        return Self.parsePublicFeatureAccessState(status, expectedID: id)
+    }
+
+    func publicModuleAccessStates(_ ids: [String]) async -> [String: NativePublicFeatureAccessState] {
+        do {
+            guard let rows = try await get("/api/JHCTIFeatureAccess/GetPublicModuleStatuses",
+                                          requireExplicitResponse: true) as? [[String: Any]] else { return [:] }
+            return Self.readPublicModuleAccessStates(rows, expectedIDs: ids)
+        } catch {
+            // 旧版部署缺少批量路由时才逐项查询，避免使用失败批次里的旧开放状态。
+            guard let status = (error as? MobileAPIError)?.httpStatusCode, status == 404 || status == 405 else { return [:] }
+            var statuses: [String: NativePublicFeatureAccessState] = [:]
+            for id in ids {
+                guard !Task.isCancelled else { return [:] }
+                statuses[id] = await featureAccessState(id, forceRefresh: true)
             }
-            return hasPascal ? status[pascal] : hasCamel ? status[camel] : nil
+            return statuses
         }
-        guard field("FeatureId") as? String == id,
-              let configured = field("IsConfigured") as? Bool,
-              let enabled = field("IsEnabled") as? Bool else { return .unavailable }
-        switch field("Status") as? String {
+    }
+
+    private static func readPublicModuleAccessStates(_ rows: [[String: Any]], expectedIDs: [String]) -> [String: NativePublicFeatureAccessState] {
+        let expected = Set(expectedIDs)
+        var statuses: [String: NativePublicFeatureAccessState] = [:]
+        for row in rows {
+            guard let id = publicFeatureField(row, "FeatureId") as? String, !id.isEmpty else { return [:] }
+            guard expected.contains(id) else { continue }
+            guard statuses[id] == nil else { return [:] }
+            statuses[id] = parsePublicFeatureAccessState(row, expectedID: id)
+        }
+        return statuses
+    }
+
+    private static func publicFeatureField(_ status: [String: Any], _ pascal: String) -> Any? {
+        let camel = pascal.prefix(1).lowercased() + pascal.dropFirst()
+        let primary = status[pascal]
+        let alternate = status[camel]
+        if let primary, let alternate {
+            if let left = primary as? String, let right = alternate as? String {
+                if left != right { return nil }
+            } else if let left = primary as? NSNumber, let right = alternate as? NSNumber {
+                if CFGetTypeID(left) != CFGetTypeID(right) || left != right { return nil }
+            } else {
+                return nil
+            }
+        }
+        return primary ?? alternate
+    }
+
+    private static func parsePublicFeatureAccessState(_ status: [String: Any], expectedID: String) -> NativePublicFeatureAccessState {
+        func boolean(_ name: String) -> Bool? {
+            guard let number = publicFeatureField(status, name) as? NSNumber,
+                  CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+            return number.boolValue
+        }
+        guard publicFeatureField(status, "FeatureId") as? String == expectedID,
+              let configured = boolean("IsConfigured"), let enabled = boolean("IsEnabled") else { return .unavailable }
+        switch publicFeatureField(status, "Status") as? String {
         case "Open": return configured && enabled ? .open : .unavailable
         case "Closed": return configured && !enabled ? .closed : .unavailable
         case "PendingConfirmation": return !configured && !enabled ? .pendingConfirmation : .unavailable
@@ -354,7 +400,8 @@ final class MobileAPI {
 
     private func request(_ path: String, method: String, body: Any?, authenticated: Bool, canRefresh: Bool,
                          expectedPrincipal: String? = nil, timeoutInterval: TimeInterval = 12,
-                         requireExplicitResponse: Bool = false, imageResponse: Bool = false) async throws -> Any {
+                         requireExplicitResponse: Bool = false, imageResponse: Bool = false,
+                         noStore: Bool = false) async throws -> Any {
         guard path.hasPrefix("/api/"), let url = URL(string: path, relativeTo: baseURL) else {
             throw MobileAPIError.unavailable("请求路径无效")
         }
@@ -368,8 +415,9 @@ final class MobileAPI {
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = method
         urlRequest.timeoutInterval = timeoutInterval
+        if noStore { urlRequest.cachePolicy = .reloadIgnoringLocalCacheData }
         urlRequest.setValue(imageResponse ? "image/jpeg, image/png" : "application/json", forHTTPHeaderField: "Accept")
-        if imageResponse { urlRequest.setValue("no-store", forHTTPHeaderField: "Cache-Control") }
+        if imageResponse || noStore { urlRequest.setValue("no-store", forHTTPHeaderField: "Cache-Control") }
         if authenticated, let token = requestSession?.accessToken {
             urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
@@ -437,7 +485,7 @@ final class MobileAPI {
             throw MobileAPIError.rejected(statusCode: responseStatus, message: "登录已失效，请重新登录")
         }
         if !(200..<300).contains(status) || (envelope["Success"] as? Bool == false) || (envelope["success"] as? Bool == false) {
-            let message = (envelope["Msg"] ?? envelope["msg"] ?? envelope["Message"] ?? envelope["message"]) as? String
+            let message = Self.apiErrorMessage(envelope)
             if responseStatus == 403 {
                 throw MobileAPIError.forbidden(message ?? "当前账号无权执行此操作")
             }
@@ -455,17 +503,7 @@ final class MobileAPI {
         }
         if requireExplicitResponse {
             // 查无记录须由成功响应中的 null 明确表示，空响应不能用于解除待核对状态。
-            let fields = ["Response", "response"].compactMap { envelope[$0] }
-            let successes = ["Success", "success"].compactMap { envelope[$0] }
-            let statuses = ["Status", "status"].compactMap { envelope[$0] }
-            guard !successes.isEmpty, successes.allSatisfy({
-                      guard let value = $0 as? NSNumber else { return false }
-                      return CFGetTypeID(value) == CFBooleanGetTypeID() && value.boolValue
-                  }), !statuses.isEmpty, statuses.allSatisfy({
-                      guard let value = $0 as? NSNumber else { return false }
-                      return CFGetTypeID(value) != CFBooleanGetTypeID() && value.doubleValue == 200
-                  }),
-                  fields.count == 1, let value = fields.first else {
+            guard let value = Self.explicitResponseValue(envelope) else {
                 if method == "POST" {
                     throw MobileAPIError.transient(message: "业务回执未确认，请稍后查询。", retryAfterSeconds: retryAfter)
                 }
@@ -474,6 +512,20 @@ final class MobileAPI {
             return value
         }
         return envelope["Response"] ?? envelope["response"] ?? envelope["Data"] ?? envelope["data"] ?? NSNull()
+    }
+
+    static func explicitResponseValue(_ envelope: [String: Any]) -> Any? {
+        let values = ["Response", "response"].compactMap { envelope[$0] }
+        let successes = ["Success", "success"].compactMap { envelope[$0] }
+        let statuses = ["Status", "status"].compactMap { envelope[$0] }
+        guard values.count == 1, !successes.isEmpty, successes.allSatisfy({
+            guard let value = $0 as? NSNumber else { return false }
+            return CFGetTypeID(value) == CFBooleanGetTypeID() && value.boolValue
+        }), !statuses.isEmpty, statuses.allSatisfy({
+            guard let value = $0 as? NSNumber else { return false }
+            return CFGetTypeID(value) != CFBooleanGetTypeID() && value.doubleValue == 200
+        }) else { return nil }
+        return values.first
     }
 
     func login(phone: String, password: String, agreementIDs: [String]) async throws {

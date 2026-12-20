@@ -60,6 +60,8 @@
     <string>用于显示附近景点及估算您与目的地的直线距离，位置不会由客户端保存。</string>
     <key>NSCameraUsageDescription</key>
     <string>用于扫描业务二维码及拍摄消费券核销小票；核销小票仅在确认核销时上传，不保存其他相机画面。</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>用于在摄像头不可用时，从系统照片图库选择消费券核销小票；仅读取您选择的照片，并在确认核销时上传。</string>
     <key>UILaunchStoryboardName</key>
     <string>LaunchScreen</string>
     <key>LSRequiresIPhoneOS</key>

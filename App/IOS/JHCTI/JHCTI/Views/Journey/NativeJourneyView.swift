@@ -5,6 +5,9 @@ import UIKit
 
 struct JourneyView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @State private var registrationOpen = false
+    @State private var scenicOpen = false
+    @State private var routesEnabled = false
     @ObservedObject var store: SessionStore
     let onMap: () -> Void
     let onProfile: () -> Void
@@ -64,18 +67,22 @@ struct JourneyView: View {
                     }
                     .padding(.top, 12)
 
-                    HStack(spacing: 8) {
-                        journeyShortcut("打开文旅地图", note: "查看江都景点与设施", icon: "Tab3", action: onMap)
-                        journeyShortcut("我的景点收藏", note: "查看已收藏的公开景点", symbol: "heart") {
-                            if store.session != nil { favoritesOpen = true } else { loginPrompt = true }
+                    if scenicOpen {
+                        HStack(spacing: 8) {
+                            journeyShortcut("打开文旅地图", note: "查看江都景点与设施", icon: "Tab3", action: onMap)
+                            journeyShortcut("我的景点收藏", note: "查看已收藏的公开景点", symbol: "heart") {
+                                if store.session != nil { favoritesOpen = true } else { loginPrompt = true }
+                            }
                         }
                     }
-                    journeyShortcut("我的活动报名", note: "查看报名记录、签到凭证与取消状态", icon: "Tab7") {
-                        if store.session != nil { activityRegistrationsOpen = true } else { loginPrompt = true }
+                    if registrationOpen {
+                        journeyShortcut("我的活动报名", note: "查看报名记录、签到凭证与取消状态", icon: "Tab7") {
+                            if store.session != nil { activityRegistrationsOpen = true } else { loginPrompt = true }
+                        }
                     }
 
                     if store.session != nil { reservationSection }
-                    routeSection
+                    if routesEnabled { routeSection }
 
                     VStack(alignment: .leading, spacing: 5) {
                         Text("统一行程规划暂未开放").font(.system(size: NativeTypography.size(14), weight: .semibold))
@@ -108,6 +115,20 @@ struct JourneyView: View {
                     if !canPollReservationQr(id: id, token: token, sequence: sequence) { return }
                     await refreshReservationQrStatus(id: id, token: token, sequence: sequence)
                 }
+            }
+            .task(id: scenePhase) {
+                registrationOpen = false
+                scenicOpen = false
+                routesEnabled = false
+                guard scenePhase == .active else { return }
+                let api = MobileAPI(store: store)
+                let modules = await api.publicModuleAccessStates(["MODULE-SCENIC", "MODULE-ACTIVITY", "MODULE-TRAVEL-ROUTE"])
+                guard !Task.isCancelled else { return }
+                scenicOpen = modules["MODULE-SCENIC"] == .open
+                routesEnabled = modules["MODULE-TRAVEL-ROUTE"] == .open
+                guard modules["MODULE-ACTIVITY"] == .open else { return }
+                let open = await api.featureEnabled("F-TKT-006", forceRefresh: true)
+                if !Task.isCancelled { registrationOpen = open }
             }
             .onChange(of: scenePhase) { _, phase in
                 switch phase {
@@ -301,7 +322,7 @@ struct JourneyView: View {
                     Text("线路发布后会显示在这里，也可以先从地图发现景点。")
                         .font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.muted).multilineTextAlignment(.center)
                     Button("重新查询线路") { routeRevision += 1 }
-                    Button("去文旅地图看看　›", action: onMap)
+                    if scenicOpen { Button("去文旅地图看看　›", action: onMap) }
                 }
                 .font(.system(size: NativeTypography.size(14))).foregroundStyle(Brand.primary)
                 .frame(maxWidth: .infinity).padding(16)

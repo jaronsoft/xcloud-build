@@ -65,15 +65,17 @@ struct MerchantFinancialReportView: View {
     }
 
     var body: some View {
+        let reportDataIsCurrent = activeReportMerchantID == merchantID && !loading && error == nil
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("最近 30 天 · 按币种分别统计，不跨币种合计")
                     .font(.caption).foregroundStyle(Brand.muted)
                 StatusView(loading: loading, error: error) { revision += 1 }
+                if reportDataIsCurrent {
                 if canReadSalesAndCoupons {
                     Text("销售与退款").font(.headline)
                 }
-                if canReadSalesAndCoupons && !loading && error == nil && totals.isEmpty {
+                if canReadSalesAndCoupons && totals.isEmpty {
                     Text("所选周期暂无已支付订单汇总。").foregroundStyle(Brand.muted)
                 }
                 ForEach(canReadSalesAndCoupons ? totals.indices : 0..<0, id: \.self) { index in
@@ -121,7 +123,7 @@ struct MerchantFinancialReportView: View {
                                 .font(.system(size: NativeTypography.size(14), weight: .semibold))
                             Text("\(row["StoreName"] as? String ?? row["storeName"] as? String ?? "门店") · 优惠 \(String(describing: row["DiscountAmount"] ?? row["discountAmount"] ?? "0.00"))")
                                 .font(.caption)
-                            Text("订单 \(reportText(row, "OrderReference")) · 消费 \(reportMoney(row, "ActualAmount"))")
+                            CopyOrderNumber(reportText(row, "OrderReference"), suffix: " · 消费 \(reportMoney(row, "ActualAmount"))")
                                 .font(.caption)
                             Text("顾客实付 \(reportMoney(row, "CustomerPaidAmount", missing: "未核实"))")
                                 .font(.caption)
@@ -200,7 +202,7 @@ struct MerchantFinancialReportView: View {
                                         .font(.caption).foregroundStyle(.orange)
                                 }
                             }
-                            Text("订单 \(row["OrderNo"] as? String ?? row["orderNo"] as? String ?? "") · \(row["OperatorName"] as? String ?? row["operatorName"] as? String ?? "") · \(row["RedeemedAt"] as? String ?? row["redeemedAt"] as? String ?? "")")
+                            CopyOrderNumber((row["OrderNo"] ?? row["orderNo"]) as? String ?? "", suffix: " · \(row["OperatorName"] as? String ?? row["operatorName"] as? String ?? "") · \(row["RedeemedAt"] as? String ?? row["redeemedAt"] as? String ?? "")")
                                 .font(.caption2).foregroundStyle(Brand.muted)
                         }.merchantCard()
                     }
@@ -220,6 +222,7 @@ struct MerchantFinancialReportView: View {
                 if !ticketReport.isEmpty {
                     Text("门票核验按实际核验时间统计，票数不等同于结算金额。")
                         .font(.caption).foregroundStyle(Brand.muted)
+                }
                 }
             }.padding(16)
         }

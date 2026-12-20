@@ -119,7 +119,7 @@ struct NativeTicketBookingView: View {
                 if let receipt {
                     Section("订单已核对") {
                         Text(resourceName).font(.headline)
-                        Text("订单编号：\(receipt["OrderNo"] as? String ?? receipt["Id"] as? String ?? "已生成")")
+                        CopyOrderNumber(receipt["OrderNo"] as? String ?? receipt["Id"] as? String ?? "")
                         Text("状态：\(nativeTicketBookingReceiptStatus(receipt["Status"] as? String ?? "") ?? "状态待核对")")
                         Text("订单现金金额：¥\(Self.money(receipt["CashPayableAmount"] ?? receipt["Amount"]))")
                         Text(receipt["Status"] as? String == "PendingPayment"

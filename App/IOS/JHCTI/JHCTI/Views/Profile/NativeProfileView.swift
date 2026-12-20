@@ -14,25 +14,85 @@ import UIKit
 import WebKit
 import UniformTypeIdentifiers
 
+private struct ProfileAccountServices: View {
+    @ObservedObject var store: SessionStore
+    let select: (String) -> Void
+    let account: (String) -> Void
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var enabled: Set<String> = []
+
+    var body: some View {
+        let shopping = enabled.isSuperset(of: ["MODULE-PRODUCT", "F-ECOM-003"])
+        let dining = enabled.isSuperset(of: ["MODULE-DINING", "F-FNB-007"])
+        let hotel = enabled.isSuperset(of: ["MODULE-HOTEL", "F-DST-001"])
+        let route = enabled.isSuperset(of: ["MODULE-TRAVEL-ROUTE", "F-DST-002"])
+        if shopping || dining || hotel || route {
+            Section("购物与预订") {
+                if shopping {
+                    Button("我的购物车") { select("我的购物车") }
+                    Button("收货地址") { select("收货地址") }
+                }
+                if dining { Button("我的团购券") { select("我的团购券") } }
+                if hotel { Button("我的住宿订单") { select("我的住宿订单") } }
+                if route { Button("我的旅游线路") { select("我的旅游线路") } }
+            }
+        }
+        Section("权益与收藏") {
+            Button("积分与成长值") { account("积分与成长值") }
+            Button("我的收藏") { account("我的收藏") }
+            if enabled.isSuperset(of: ["MODULE-ACTIVITY", "F-TKT-006"]) {
+                Button("我的活动报名") { account("我的活动报名") }
+            }
+            if enabled.isSuperset(of: ["MODULE-PRODUCT", "USER-REVIEWS"]) { Button("我的商品评价") { account("我的商品评价") } }
+            Button("我的消费券") { account("我的消费券") }
+            if enabled.contains("F-TKT-004") { Button("门票核销") { account("门票核销") } }
+        }
+        .task(id: scenePhase) {
+            enabled.removeAll()
+            guard scenePhase == .active else { return }
+            let api = MobileAPI(store: store)
+            let modules = await api.publicModuleAccessStates(["MODULE-PRODUCT", "MODULE-DINING", "MODULE-HOTEL",
+                                                            "MODULE-TRAVEL-ROUTE", "MODULE-ACTIVITY"])
+            if !Task.isCancelled { enabled.formUnion(modules.filter { $0.value == .open }.keys) }
+        }
+        .task(id: scenePhase) { await refresh("F-FNB-007") }
+        .task(id: scenePhase) { await refresh("F-DST-001") }
+        .task(id: scenePhase) { await refresh("F-DST-002") }
+        .task(id: scenePhase) { await refresh("F-ECOM-003") }
+        .task(id: scenePhase) { await refresh("F-TKT-006") }
+        .task(id: scenePhase) { await refresh("F-TKT-004") }
+        .task(id: scenePhase) { await refresh("USER-REVIEWS") }
+    }
+
+    private func refresh(_ id: String) async {
+        guard scenePhase == .active else { return }
+        let open = await MobileAPI(store: store).featureEnabled(id, forceRefresh: true)
+        if !Task.isCancelled && open { enabled.insert(id) }
+    }
+}
+
 struct ProfileView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var store: SessionStore
     let couponCenterRequested: Bool
     let onCouponCenterRequestHandled: () -> Void
     private let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
     @StateObject private var profileRuntime: NativeProfileSummaryRuntime
+    @State private var profileRevision = 0
     @State private var aboutOpen = false
     @State var authOpen = false
     @State private var allServicesOpen = false
     @State private var activityRegistrationsOpen = false
     @State private var activityVerificationOpen = false
     @State private var ticketVerificationOpen = false
-    @State private var couponVerificationOpen = false
     @State private var favoritesOpen = false
     @State private var memberLedgerOpen = false
     @State private var productReviewsOpen = false
     @State private var commerceOrdersOpen = false
+    @State private var billsOpen = false
     @State private var ticketOrdersOpen = false
+    @State private var ticketBookingOpen = false
     @State private var couponsOpen = false
     @State private var couponTab = "claim"
     @State private var returnToCouponsAfterLogin = false
@@ -48,7 +108,6 @@ struct ProfileView: View {
     @State private var accountCancellationPrincipal: String?
     @State private var cartOpen = false
     @State private var addressBookOpen = false
-    @State private var merchantWorkbenchOpen = false
     @State private var restaurantWorkbenchOpen = false
     @State private var serviceNotice: String?
     @State var phone = ""
@@ -121,13 +180,19 @@ struct ProfileView: View {
         loginEnabled || smsEnabled || recoveryEnabled
     }
 
+    private var profilePrincipal: String? { nativeTourismPrincipal(store.session?.accessToken) }
+
+    private struct ProfileLoadKey: Equatable {
+        let principal: String?
+        let revision: Int
+        let foreground: Bool
+    }
+
     private func openWorkAccess(_ title: String) {
         switch title {
-        case "商户工作台": merchantWorkbenchOpen = true
         case "餐饮工作台": restaurantWorkbenchOpen = true
         case "活动现场签到": activityVerificationOpen = true
         case "门票核销": ticketVerificationOpen = true
-        case "平台消费券核销": couponVerificationOpen = true
         default: serviceNotice = title + "原生工作台正在完善"
         }
     }
@@ -178,8 +243,8 @@ struct ProfileView: View {
         }
     }
 
-    var body: some View {
-        NavigationStack {
+    private var profileContent: some View {
+        ZStack {
             if aboutOpen {
                 NativeProfileAboutView(store: store, currentVersion: currentVersion) { aboutOpen = false }
             } else if !authOpen {
@@ -194,7 +259,7 @@ struct ProfileView: View {
                             subtitle: profileSubtitle,
                             isAuthenticated: store.session != nil,
                             memberLevel: profileRuntime.memberLevel,
-                            workAccess: profileRuntime.workAccess,
+                            workAccess: scenePhase == .active ? profileRuntime.workAccess : [],
                             onOpenProfile: { if store.session != nil && !loggingOut { authOpen = true } }
                         )
                         if store.session == nil {
@@ -206,7 +271,7 @@ struct ProfileView: View {
                                 Button("登录服务状态暂时无法确认，点此重试") { loginStatusRevision += 1 }
                                     .font(.caption)
                             } else if loginAvailable {
-                                Text("登录后同步个人收藏、票券和行程信息。").font(.caption).foregroundStyle(Brand.muted)
+                                Text(ticketBookingOpen ? "登录后同步个人收藏、票券和行程信息。" : "登录后同步个人收藏和行程信息。").font(.caption).foregroundStyle(Brand.muted)
                             }
                             Button { authOpen = true } label: {
                                 Text("注册或登录")
@@ -224,10 +289,11 @@ struct ProfileView: View {
                         .background(.white, in: RoundedRectangle(cornerRadius: 11))
                         }
                         if let profileError = profileRuntime.error, store.session != nil {
-                            Button("账号资料读取失败，点此重试：\(profileError)") { Task { await profileRuntime.load() } }
+                            Button("账号资料读取失败，点此重试：\(profileError)") { profileRevision += 1 }
                                 .font(.system(size: 14)).foregroundStyle(Brand.primary)
                         }
                         NativeProfileCommonServicesSection(
+                            ticketBookingOpen: ticketBookingOpen,
                             hasSession: store.session != nil,
                             onSelect: openCommonService,
                             onShowAll: { allServicesOpen = true }
@@ -242,8 +308,8 @@ struct ProfileView: View {
                         }
                         .padding(.horizontal, 13)
                         .background(.white, in: RoundedRectangle(cornerRadius: 11))
-                        if store.session != nil && !profileRuntime.workAccess.isEmpty {
-                            NativeProfileWorkAccessSection(workAccess: profileRuntime.workAccess, onSelect: openWorkAccess)
+                        if scenePhase == .active && store.session != nil && !profileRuntime.workAccess.isEmpty {
+                            NativeProfileWorkAccessSection(store: store, workAccess: profileRuntime.workAccess, onSelect: openWorkAccess)
                         }
                         if store.session != nil {
                             NativeProfileSettingsGroup(title: "账号与安全", icon: "lock.shield") {
@@ -319,7 +385,7 @@ struct ProfileView: View {
                                 .disabled(busy || sendingPhoneCode)
                             VStack(alignment: .leading, spacing: 5) {
                                 Text("文旅账号").font(.system(size: 24, weight: .bold, design: .serif)).foregroundStyle(Brand.ink)
-                                Text(loginEnabled ? "登录后同步个人收藏、票券和行程信息" : "登录服务状态由平台运营配置")
+                                Text(loginEnabled ? (ticketBookingOpen ? "登录后同步个人收藏、票券和行程信息" : "登录后同步个人收藏和行程信息") : "登录服务状态由平台运营配置")
                                     .font(.system(size: 14)).foregroundStyle(Brand.muted)
                             }
                         }
@@ -364,8 +430,8 @@ struct ProfileView: View {
                                 loggingOut: loggingOut,
                                 busy: busy,
                                 onCancelAccount: { accountCancellationWarningOpen = true },
-                                onProfileUpdated: { _ in Task { await profileRuntime.load() } },
-                                onReloadProfile: { Task { await profileRuntime.load() } }
+                                onProfileUpdated: { _ in profileRevision += 1 },
+                                onReloadProfile: { profileRevision += 1 }
                             )
                         } else {
                             NativeProfileAuthenticationForm(
@@ -399,12 +465,29 @@ struct ProfileView: View {
                 .background(Brand.background)
             }
         }
+    }
+
+    var body: some View {
+        NavigationStack {
+            profileContent
+        }
         .task {
             cacheBytes = NativePublicCache.shared.sizeBytes() + URLCache.shared.currentDiskUsage + URLCache.shared.currentMemoryUsage
         }
+        .task(id: scenePhase) {
+            ticketBookingOpen = false
+            guard scenePhase == .active else { return }
+            let access = await MobileAPI(store: store).featureAccessState("F-TKT-002", forceRefresh: true)
+            if !Task.isCancelled { ticketBookingOpen = access == .open }
+        }
         .task(id: loginStatusRevision) { await loadAgreements() }
-        .task(id: store.session?.accessToken) { await profileRuntime.load() }
-        .onChange(of: nativeTourismPrincipal(store.session?.accessToken)) { _, _ in agreementRecordsOwner = nil }
+        .task(id: ProfileLoadKey(principal: profilePrincipal, revision: profileRevision, foreground: scenePhase == .active)) {
+            if scenePhase == .active { await profileRuntime.load() }
+            else { profileRuntime.clearWorkAccess() }
+        }
+        .onChange(of: profilePrincipal) { _, _ in
+            agreementRecordsOwner = nil
+        }
             .alert("服务提示", isPresented: Binding(
                 get: { serviceNotice != nil },
                 set: { if !$0 { serviceNotice = nil } }
@@ -450,28 +533,19 @@ struct ProfileView: View {
             .sheet(isPresented: $allServicesOpen) {
                 NavigationStack {
                     List {
-                        Section("购物与预订") {
-                            ForEach(["我的购物车", "收货地址", "我的团购券", "我的住宿订单", "我的旅游线路"], id: \.self) { name in
-                                Button(name) {
-                                    allServicesOpen = false
-                                    guard store.session != nil else { serviceNotice = "请先登录文旅账号，再查看个人服务。"; return }
-                                    switch name {
-                                    case "我的购物车": cartOpen = true
-                                    case "收货地址": addressBookOpen = true
-                                    case "我的团购券": diningPackageOrdersOpen = true
-                                    default:
-                                        bookingOrdersKind = name == "我的住宿订单" ? "hotel" : "route"
-                                        bookingOrdersOpen = true
-                                    }
-                                }
+                        ProfileAccountServices(store: store) { name in
+                            allServicesOpen = false
+                            guard store.session != nil else { serviceNotice = "请先登录文旅账号，再查看个人服务。"; return }
+                            switch name {
+                            case "我的购物车": cartOpen = true
+                            case "收货地址": addressBookOpen = true
+                            case "我的团购券": diningPackageOrdersOpen = true
+                            default:
+                                bookingOrdersKind = name == "我的住宿订单" ? "hotel" : "route"
+                                bookingOrdersOpen = true
                             }
-                        }
-                        Section("权益与收藏") {
-                            ForEach(["积分与成长值", "我的收藏", "我的活动报名", "我的商品评价", "我的消费券", "门票核销"], id: \.self) { name in
-                                Button(name) {
-                                    openAccountService(name)
-                                }
-                            }
+                        } account: { name in
+                            openAccountService(name)
                         }
                         Section("帮助与入驻") {
                             ForEach(["客服与反馈", "商户入驻"], id: \.self) { name in
@@ -505,9 +579,6 @@ struct ProfileView: View {
             .sheet(isPresented: $ticketVerificationOpen) {
                 NativeTicketVerificationView(store: store)
             }
-            .sheet(isPresented: $couponVerificationOpen) {
-                NativeCouponVerificationView(store: store)
-            }
             .sheet(isPresented: $favoritesOpen) {
                 NativeFavoritesView(store: store)
             }
@@ -517,6 +588,7 @@ struct ProfileView: View {
             .sheet(isPresented: $productReviewsOpen) {
                 NativeProductReviewsView(store: store)
             }
+            .sheet(isPresented: $billsOpen) { NativeBillsView(store: store) }
             .sheet(isPresented: $commerceOrdersOpen) {
                 NativeCommerceOrdersView(store: store)
             }
@@ -541,9 +613,6 @@ struct ProfileView: View {
             }
             .sheet(isPresented: $bookingOrdersOpen) {
                 NativeBookingOrdersView(store: store, initialKind: bookingOrdersKind)
-            }
-            .sheet(isPresented: $merchantWorkbenchOpen) {
-                MerchantWorkbenchView(store: store)
             }
             .sheet(isPresented: $restaurantWorkbenchOpen) {
                 RestaurantWorkbenchView(store: store)
@@ -591,9 +660,14 @@ struct ProfileView: View {
     }
 
     private func openCommonService(_ title: String) {
-        if title == "我的订单" {
+        if title == "客服与反馈" {
+            openHelpService(title)
+        } else if title == "我的订单" {
             guard store.session != nil else { serviceNotice = "请先登录文旅账号，再查看商城订单。"; return }
             commerceOrdersOpen = true
+        } else if title == "我的账单" {
+            guard store.session != nil else { serviceNotice = "请先登录文旅账号。"; return }
+            billsOpen = true
         } else if title == "我的票券" {
             guard store.session != nil else { serviceNotice = "请先登录文旅账号，再查看门票订单和凭证。"; return }
             ticketOrdersOpen = true

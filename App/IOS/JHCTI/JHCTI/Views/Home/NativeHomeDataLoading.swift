@@ -7,6 +7,18 @@ struct NativeHomeLayoutSnapshot {
 
     init(_ value: Any, fetchedAt: Date, now: Date = Date()) throws {
         guard let layout = value as? [String: Any] else { throw MobileAPIError.unavailable("首页配置格式异常，请重试。") }
+        func quickEntryFlag(_ raw: Any?) throws -> Bool? {
+            guard let raw else { return nil }
+            guard let number = raw as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+                throw MobileAPIError.unavailable("首页快捷入口配置格式异常，请重试。")
+            }
+            return number.boolValue
+        }
+        let quickEntries = try quickEntryFlag(layout["HasConfiguredQuickEntries"])
+        let camelQuickEntries = try quickEntryFlag(layout["hasConfiguredQuickEntries"])
+        if let quickEntries, let camelQuickEntries, quickEntries != camelQuickEntries {
+            throw MobileAPIError.unavailable("首页快捷入口配置格式异常，请重试。")
+        }
         func milliseconds(_ raw: Any?) throws -> Int64? {
             if raw == nil || raw is NSNull { return nil }
             guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
@@ -90,6 +102,18 @@ extension HomeView {
                 if !allowStale && access == .unavailable { featureUnavailable = true }
                 return access == .open
             }
+            func actionOpen(_ key: String, _ path: String) async -> Bool {
+                let targets = [key, path].map {
+                    $0.prefix { $0 != "?" && $0 != "#" }.lowercased()
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+                }
+                if targets.contains("group-buy"), !(await isFeatureOpen("F-FNB-007")) { return false }
+                if targets.contains("flash-sale"), !(await isFeatureOpen("F-OPS-005")) { return false }
+                if targets.contains("coupon-center"), !(await isFeatureOpen("F-OPS-012")) {
+                    return await isFeatureOpen("F-OPS-005")
+                }
+                return true
+            }
             let layout: NativeHomeLayoutSnapshot
             if let cachedLayout { layout = cachedLayout }
             else { layout = try await api.fetchHomeLayout(isCurrent: isCurrentLoad) }
@@ -109,18 +133,20 @@ extension HomeView {
                     < ($1["SortOrder"] as? Int ?? $1["sortOrder"] as? Int ?? 0)
             }
             let validQuickEntries = configuredQuickEntries.filter(isValidHomeQuickEntryTarget)
-            let hasConfiguredQuickEntries = components.contains {
+            let hasConfiguredQuickEntries = value["HasConfiguredQuickEntries"] as? Bool == true
+                || value["hasConfiguredQuickEntries"] as? Bool == true || components.contains {
                 ($0["ComponentType"] as? String ?? $0["componentType"] as? String ?? "").lowercased() == "quickentry"
             }
             quickEntriesConfigured = hasConfiguredQuickEntries
             var availableQuickEntries: [[String: Any]] = []
             for entry in validQuickEntries {
                 if availableQuickEntries.count >= 8 { break }
-                let targetType = (entry["TargetType"] as? String ?? entry["targetType"] as? String ?? "").lowercased()
+                let targetType = homeQuickEntryTargetType(entry)
                 let pageKey = (entry["InternalPageKey"] as? String ?? entry["internalPageKey"] as? String ?? "").lowercased()
                 let title = entry["Title"] as? String ?? entry["title"] as? String ?? ""
                 let targetPath = entry["TargetPath"] as? String ?? entry["targetPath"] as? String ?? ""
                 let featureID = homeModuleIdForTarget(targetType, pageKey, title, targetPath)
+                guard await actionOpen(pageKey, targetPath) else { continue }
                 let featureOpen = await isFeatureOpen(featureID)
                 guard isCurrentLoad() else { return }
                 if featureOpen {
@@ -155,6 +181,7 @@ extension HomeView {
                 let title = item["Title"] as? String ?? item["title"] as? String ?? ""
                 let targetPath = item["TargetPath"] as? String ?? item["targetPath"] as? String ?? ""
                 let featureID = homeModuleIdForTarget(targetType, pageKey, title, targetPath)
+                guard await actionOpen(pageKey, targetPath) else { continue }
                 let targetOpen = await isFeatureOpen(featureID)
                 guard isCurrentLoad() else { return }
                 if targetOpen { visibleOperations.append(item) }
@@ -255,6 +282,7 @@ extension HomeView {
                 let title = item["Title"] as? String ?? item["title"] as? String ?? ""
                 let targetPath = item["TargetPath"] as? String ?? item["targetPath"] as? String ?? ""
                 let featureID = homeModuleIdForTarget(type, pageKey, title, targetPath)
+                guard await actionOpen(pageKey, targetPath) else { continue }
                 let targetModuleOpen = await isFeatureOpen(featureID)
                 guard isCurrentLoad() else { return }
                 if targetModuleOpen {

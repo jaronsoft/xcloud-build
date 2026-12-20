@@ -57,6 +57,12 @@ func homeRecommendationInternalPageKey(_ item: [String: Any]) -> String? {
     return value
 }
 
+func homeQuickEntryTargetType(_ item: [String: Any]) -> String {
+    (item["TargetType"] as? String ?? item["targetType"] as? String
+        ?? item["Type"] as? String ?? item["type"] as? String ?? "")
+        .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+}
+
 func isValidHomeQuickEntryTarget(_ item: [String: Any]) -> Bool {
     let target = consistentHomeStringField(item, upperKey: "TargetType", lowerKey: "targetType")
     let legacy = consistentHomeStringField(item, upperKey: "Type", lowerKey: "type")
@@ -67,7 +73,7 @@ func isValidHomeQuickEntryTarget(_ item: [String: Any]) -> Bool {
        targetType.trimmingCharacters(in: .whitespacesAndNewlines)
         .caseInsensitiveCompare(legacyType.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame { return false }
 
-    let type = (target.value ?? legacy.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let type = homeQuickEntryTargetType(item)
     let key = page.value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
     if !consistentHomeStringField(item, upperKey: "Title", lowerKey: "title").isValid { return false }
     let id = targetID.value?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -141,16 +147,19 @@ func normalizeHomeBannerTargetPath(_ value: String) -> String? {
         "/map": "/pages/map/index", "/discover": "/pages/discover/index",
         "/coupon-center": "/subpackages/coupons/index",
         "/attractions": "/pages/map/index", "/tickets": "/pages/map/index",
+        "/tourism-map": "/pages/map/index",
         "/activities": "/subpackages/activities/activities/index",
         "/articles": "/subpackages/tourism/articles/index",
+        "/guide": "/subpackages/tourism/articles/index",
         "/intangible-heritage": "/subpackages/tourism/intangible-heritage/index",
         "/products": "/subpackages/commerce/products/index",
+        "/shop": "/subpackages/commerce/products/index",
         "/hotels": "/subpackages/tourism/hotels/index",
         "/restaurants": "/subpackages/dining/restaurants/index", "/dining": "/subpackages/dining/restaurants/index",
         "/routes": "/subpackages/tourism/routes/index", "/travel-routes": "/subpackages/tourism/routes/index",
         "/profile": "/pages/profile/index"
     ]
-    if let route = pageAliases[components.path] {
+    if let route = pageAliases[components.percentEncodedPath] {
         return components.queryItems?.isEmpty == false ? nil : route
     }
 
@@ -225,6 +234,7 @@ func homeModuleIdForTarget(_ targetType: String, _ pageKey: String, _ title: Str
         default: return ""
         }
     }
+    if ["/coupon-center", "/coupons", "/subpackages/coupons/index"].contains(path) { return "" }
     if title.trimmingCharacters(in: .whitespacesAndNewlines) == "景区门票" { return "F-TKT-002" }
     if title.range(of: "景区|门票|地图", options: .regularExpression) != nil { return "MODULE-SCENIC" }
     if title.contains("活动") { return "MODULE-ACTIVITY" }

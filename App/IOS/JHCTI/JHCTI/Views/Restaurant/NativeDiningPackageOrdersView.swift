@@ -116,7 +116,7 @@ struct NativeDiningPackageOrdersView: View {
                 Section("待核对退款申请") {
                     ForEach(attempts) { attempt in
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("订单编号 \(attempt.orderID)").font(.callout)
+                            CopyOrderNumber(attempt.orderID)
                             Text("原申请号 \(attempt.requestID)").font(.caption).foregroundStyle(Brand.muted).textSelection(.enabled)
                             Button("查询原申请") { Task { await lookupRefund(attempt, release: false) } }.buttonStyle(.borderless)
                             if recovery.missingRequestID == attempt.requestID {
@@ -146,7 +146,7 @@ struct NativeDiningPackageOrdersView: View {
                 Text(order["PackageName"] as? String ?? "餐饮团购套餐").font(.system(size: NativeTypography.size(16), weight: .semibold))
                 Spacer(); Text(orderStatus(status)).font(.caption.weight(.semibold)).foregroundStyle(Brand.primary)
             }
-            Text("订单号：\(order["OrderNo"] as? String ?? "—")").font(.caption).textSelection(.enabled)
+            CopyOrderNumber(order["OrderNo"] as? String ?? "")
             Text("金额：\(money(order["Amount"])) · 数量：\(order["Quantity"] as? Int ?? 0)").font(.caption)
             if order["HasUnmatchedPayment"] as? Bool == true {
                 Text("渠道收款待核对。请勿再次支付或重复下单，等待平台核对。")

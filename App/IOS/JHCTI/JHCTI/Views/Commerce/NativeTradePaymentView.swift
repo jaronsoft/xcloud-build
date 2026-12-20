@@ -53,7 +53,7 @@ struct NativeTradePaymentView: View {
                     VStack(alignment: .leading, spacing: 9) {
                         Text("订单支付").font(.system(size: NativeTypography.size(20), weight: .bold)).foregroundStyle(Brand.primary)
                         if let order {
-                            Text("订单号：\(order["OrderNo"] as? String ?? "—")").font(.system(size: NativeTypography.size(14), weight: .semibold))
+                            CopyOrderNumber(order["OrderNo"] as? String ?? "")
                             Text("订单状态：\(orderStatus(order["Status"] as? String ?? ""))").font(.system(size: NativeTypography.size(14)))
                             Text("应付金额：\(order["Currency"] as? String ?? "CNY") \(amount.map { String(format: "%.2f", $0) } ?? "待确认")")
                                 .font(.system(size: NativeTypography.size(18), weight: .bold)).foregroundStyle(Brand.ink)

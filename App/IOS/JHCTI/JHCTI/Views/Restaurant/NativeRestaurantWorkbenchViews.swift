@@ -2,6 +2,10 @@ import Foundation
 import SwiftUI
 
 struct RestaurantWorkbenchView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var queueOpen = false
+    @State private var reservationOpen = false
+    @State private var packageOpen = false
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: SessionStore
     @State private var restaurants: [[String: Any]] = []
@@ -136,25 +140,29 @@ struct RestaurantWorkbenchView: View {
                                     }
                                     if item["IsEnabled"] as? Bool != false,
                                        storeRoles.contains(where: { ["RestaurantAdmin", "Order"].contains($0["RoleCode"] as? String ?? "") }) {
-                                        NavigationLink {
-                                            RestaurantQueueManagementView(store: store,
-                                                storeID: storeID,
-                                                storeName: item["Name"] as? String ?? "餐饮门店")
-                                        } label: {
-                                            Label("排队叫号", systemImage: "person.3.sequence")
-                                                .font(.caption.weight(.semibold))
+                                        if queueOpen {
+                                            NavigationLink {
+                                                RestaurantQueueManagementView(store: store,
+                                                    storeID: storeID,
+                                                    storeName: item["Name"] as? String ?? "餐饮门店")
+                                            } label: {
+                                                Label("排队叫号", systemImage: "person.3.sequence")
+                                                    .font(.caption.weight(.semibold))
+                                            }
+                                            .buttonStyle(.bordered)
                                         }
-                                        .buttonStyle(.bordered)
-                                        NavigationLink {
-                                            RestaurantReservationManagementView(store: store, storeID: storeID,
-                                                storeName: item["Name"] as? String ?? "餐饮门店")
-                                        } label: {
-                                            Label("预订管理", systemImage: "calendar")
-                                                .font(.caption.weight(.semibold))
+                                        if reservationOpen {
+                                            NavigationLink {
+                                                RestaurantReservationManagementView(store: store, storeID: storeID,
+                                                    storeName: item["Name"] as? String ?? "餐饮门店")
+                                            } label: {
+                                                Label("预订管理", systemImage: "calendar")
+                                                    .font(.caption.weight(.semibold))
+                                            }
+                                            .buttonStyle(.bordered)
                                         }
-                                        .buttonStyle(.bordered)
                                     }
-                                    if item["IsEnabled"] as? Bool != false,
+                                    if packageOpen, item["IsEnabled"] as? Bool != false,
                                        storeRoles.contains(where: { ["RestaurantAdmin", "Verifier"].contains($0["RoleCode"] as? String ?? "") }) {
                                         NavigationLink {
                                             RestaurantWorkbenchPages.packageVerification(store: store, restaurantID: restaurantID,
@@ -211,6 +219,24 @@ struct RestaurantWorkbenchView: View {
                     restaurantName: restaurants.first(where: { ($0["Id"] as? String) == restaurantID })?["Name"] as? String ?? "餐饮商家")
             }
             .task(id: revision) { await loadRestaurants() }
+            .task(id: scenePhase) {
+                queueOpen = false
+                guard scenePhase == .active else { return }
+                let open = await MobileAPI(store: store).featureEnabled("F-FNB-003", forceRefresh: true)
+                if !Task.isCancelled { queueOpen = open }
+            }
+            .task(id: scenePhase) {
+                reservationOpen = false
+                guard scenePhase == .active else { return }
+                let open = await MobileAPI(store: store).featureEnabled("F-FNB-002", forceRefresh: true)
+                if !Task.isCancelled { reservationOpen = open }
+            }
+            .task(id: scenePhase) {
+                packageOpen = false
+                guard scenePhase == .active else { return }
+                let open = await MobileAPI(store: store).featureEnabled("F-FNB-007", forceRefresh: true)
+                if !Task.isCancelled { packageOpen = open }
+            }
             .task(id: "\(restaurantID)-\(revision)") { await loadScope() }
             .onChange(of: store.session?.accessToken) { _, _ in dismiss() }
         }

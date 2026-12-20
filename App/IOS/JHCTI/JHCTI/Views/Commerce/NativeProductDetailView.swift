@@ -163,11 +163,13 @@ struct ProductDetailView: View {
                         }
                     }.frame(maxWidth: .infinity).frame(minHeight: 44)
                 }
-                Button { cartOpen = true } label: {
-                    Text("我的购物车").font(.system(size: NativeTypography.size(13), weight: .semibold))
-                        .foregroundStyle(Brand.primary).frame(maxWidth: .infinity).frame(height: 44)
-                        .background(Brand.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Brand.primary.opacity(0.55)))
+                if purchaseAccessState == .open {
+                    Button { cartOpen = true } label: {
+                        Text("我的购物车").font(.system(size: NativeTypography.size(13), weight: .semibold))
+                            .foregroundStyle(Brand.primary).frame(maxWidth: .infinity).frame(height: 44)
+                            .background(Brand.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Brand.primary.opacity(0.55)))
+                    }
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 9)

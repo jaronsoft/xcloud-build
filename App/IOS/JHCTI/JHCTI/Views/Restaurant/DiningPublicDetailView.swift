@@ -172,7 +172,7 @@ struct DiningPublicDetailView: View {
                         coordinateSystem: menu["CoordinateSystem"] as? String ?? "")
 
                     DiningPublicMenuSection(store: store, menu: menu)
-                    if packageLoading || packageError != nil || packageRecoveryAvailable || !packages.isEmpty {
+                    if packageError != nil || packageRecoveryAvailable || !packages.isEmpty {
                         DiningPublicPackagesSection(
                             store: store,
                             packages: packages,
@@ -187,7 +187,7 @@ struct DiningPublicDetailView: View {
                             onRecover: { Task { await recoverPendingPackageOrder() } }
                         )
                     }
-                    if queueState != "loading" {
+                    if queueState == "open" {
                         DiningPublicQueuePanel(
                             state: queueState,
                             errorMessage: queueError,
@@ -208,58 +208,61 @@ struct DiningPublicDetailView: View {
                             }
                         )
                     }
-                    DiningPublicReservationPanel(
-                        featureState: featureState,
-                        errorMessage: reservationError,
-                        slots: slots,
-                        unsupportedSlotCount: unsupportedSlotCount,
-                        isLoading: loading,
-                        selectedDate: $selectedDate,
-                        businessCalendar: businessCalendar,
-                        businessTimeZone: businessTimeZone,
-                        dateText: dateText,
-                        selectedSlotID: selectedSlotID,
-                        hasSelectedSlot: selectedSlot != nil,
-                        guestBounds: guestBounds,
-                        guestCount: $guestCount,
-                        guestName: $guestName,
-                        guestPhone: $guestPhone,
-                        guestNote: $guestNote,
-                        isAuthenticated: store.session != nil,
-                        creation: creation,
-                        withdrawal: withdrawal,
-                        reservationsLoading: reservationsLoading,
-                        reservations: reservations,
-                        onDateChanged: {
-                            let preferred = preferredCreationSlotID
-                            preferredCreationSlotID = nil
-                            loading = true
-                            Task {
-                                await loadSlots(preferredSlotID: preferred)
-                                loading = false
+                    if featureState == "open" || (store.session != nil && (!reservations.isEmpty
+                        || !creation.attempts.isEmpty || !withdrawal.attempts.isEmpty)) {
+                        DiningPublicReservationPanel(
+                            featureState: featureState,
+                            errorMessage: reservationError,
+                            slots: slots,
+                            unsupportedSlotCount: unsupportedSlotCount,
+                            isLoading: loading,
+                            selectedDate: $selectedDate,
+                            businessCalendar: businessCalendar,
+                            businessTimeZone: businessTimeZone,
+                            dateText: dateText,
+                            selectedSlotID: selectedSlotID,
+                            hasSelectedSlot: selectedSlot != nil,
+                            guestBounds: guestBounds,
+                            guestCount: $guestCount,
+                            guestName: $guestName,
+                            guestPhone: $guestPhone,
+                            guestNote: $guestNote,
+                            isAuthenticated: store.session != nil,
+                            creation: creation,
+                            withdrawal: withdrawal,
+                            reservationsLoading: reservationsLoading,
+                            reservations: reservations,
+                            onDateChanged: {
+                                let preferred = preferredCreationSlotID
+                                preferredCreationSlotID = nil
+                                loading = true
+                                Task {
+                                    await loadSlots(preferredSlotID: preferred)
+                                    loading = false
+                                }
+                            },
+                            onRetry: { Task { await load() } },
+                            onSelectSlot: { slot in
+                                selectedSlotID = Self.string(slot["Id"] ?? slot["id"])
+                                guestCount = min(guestBounds.upperBound, max(guestBounds.lowerBound, guestCount))
+                            },
+                            onSubmit: submitReservation,
+                            onCheckCreation: { attempt in
+                                guard scenePhase == .active else { return }
+                                creation.check(attempt, store: store, onResolved: refreshAfterCreation)
+                            },
+                            onLocateCreation: locateCreation,
+                            onRequestCancel: { reservationID in
+                                guard canWithdraw(reservationID) else { return }
+                                pendingCancelID = reservationID
+                                showCancelConfirmation = true
+                            },
+                            onCheckWithdrawal: { attempt, release in
+                                guard scenePhase == .active else { return }
+                                withdrawal.check(attempt, release: release, store: store, onResolved: refreshAfterWithdrawal)
                             }
-                        },
-                        onRetry: { Task { await load() } },
-                        onSelectSlot: { slot in
-                            selectedSlotID = Self.string(slot["Id"] ?? slot["id"])
-                            guestCount = min(guestBounds.upperBound, max(guestBounds.lowerBound, guestCount))
-                        },
-                        onSubmit: submitReservation,
-                        onCheckCreation: { attempt in
-                            guard scenePhase == .active else { return }
-                            creation.check(attempt, store: store, onResolved: refreshAfterCreation)
-                        },
-                        onLocateCreation: locateCreation,
-                        onRequestCancel: { reservationID in
-                            guard canWithdraw(reservationID) else { return }
-                            pendingCancelID = reservationID
-                            showCancelConfirmation = true
-                        },
-                        onCheckWithdrawal: { attempt, release in
-                            guard scenePhase == .active else { return }
-                            withdrawal.check(attempt, release: release, store: store, onResolved: refreshAfterWithdrawal)
-                        }
-                    )
+                        )
+                    }
                 }
             }
             .padding(16)
@@ -394,6 +397,8 @@ struct DiningPublicDetailView: View {
         packageLoading = true; packageError = nil; packagePending = false; packages = []
         defer { if requestID == packageRequestSequence { packageLoading = false } }
         do {
+            guard await MobileAPI(store: store).featureEnabled("F-FNB-007", forceRefresh: true),
+                  requestID == packageRequestSequence else { return }
             let value = try await MobileAPI(store: store).get("/api/JHCTIDiningPackage/GetPublicPackages?storeId=\(id)")
             guard requestID == packageRequestSequence else { return }
             guard let rows = value as? [[String: Any]], rows.allSatisfy({

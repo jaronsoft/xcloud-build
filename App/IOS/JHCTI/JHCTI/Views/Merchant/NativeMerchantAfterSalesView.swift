@@ -216,7 +216,7 @@ struct MerchantAfterSalesView: View {
         let statusLabel = statuses.first(where: { $0.0 == status })?.1 ?? status
         return VStack(alignment: .leading, spacing: 8) {
             HStack { Text((row["CaseNo"] ?? row["caseNo"]) as? String ?? "售后单").font(.headline); Spacer(); Text(statusLabel).font(.caption).foregroundStyle(Brand.primary) }
-            Text("订单 \((row["OrderNo"] ?? row["orderNo"]) as? String ?? "—") · \(isReturn ? "退货退款" : "仅退款")")
+            CopyOrderNumber((row["OrderNo"] ?? row["orderNo"]) as? String ?? "", suffix: " · \(isReturn ? "退货退款" : "仅退款")")
                 .font(.caption).foregroundStyle(Brand.muted)
             Text("\((row["ReasonCode"] ?? row["reasonCode"]) as? String ?? "售后申请") · ¥\(String(describing: row["RequestedAmount"] ?? row["requestedAmount"] ?? "0"))")
                 .font(.caption)

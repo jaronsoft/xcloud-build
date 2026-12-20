@@ -75,11 +75,8 @@ struct NativeHomeHeroView: View {
     let overlay: [String: Any]?
     let bannerSlides: [[String: Any]]
     let bannerDesign: [String: Any]?
-    let voiceOverEnabled: Bool
     @Binding var bannerIndex: Int
     @Binding var bannerManualPauseUntil: Date
-    let bannerAutoplayEnabled: Bool
-    let onBannerAutoplayToggle: () -> Void
     @Binding var search: String
     let onSearch: (String) -> Void
     let onBannerTap: ([String: Any]) -> Void
@@ -199,7 +196,7 @@ struct NativeHomeHeroView: View {
                     .background(.white.opacity(searchOpacity), in: RoundedRectangle(cornerRadius: searchCornerRadius))
                     .padding(.horizontal, 22).frame(maxHeight: .infinity, alignment: .bottom)
                 }
-                if bannerSlides.count > 1 { carouselControls }
+                if bannerSlides.count > 1 { carouselIndicator }
             }
             .frame(height: 300)
             .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { value in
@@ -218,58 +215,20 @@ struct NativeHomeHeroView: View {
         .frame(height: 300)
     }
 
-    private var carouselControls: some View {
-        let indicatorStyle = bannerDesign?["IndicatorStyle"] as? String ?? "Dots"
-        let loops = bannerDesign?["Loop"] as? Bool ?? true
-        let canAdvance = loops || bannerIndex < bannerSlides.count - 1
-        let showArrows = voiceOverEnabled || indicatorStyle == "Numbers" || indicatorStyle == "None"
-        let showPlayback = !voiceOverEnabled && canAdvance && bannerDesign?["AutoPlay"] as? Bool == true
-
-        return HStack(spacing: 8) {
-            if showArrows {
-                Button {
-                    selectSlide(bannerIndex == 0 ? bannerSlides.count - 1 : bannerIndex - 1)
-                } label: {
-                    Image(systemName: "chevron.left").frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .disabled(!loops && bannerIndex == 0)
-                .accessibilityLabel("上一张首页主视觉")
-                if voiceOverEnabled {
-                    Text("第 \(bannerIndex + 1) 张，共 \(bannerSlides.count) 张")
-                } else if indicatorStyle == "Numbers" {
-                    Text("\(bannerIndex + 1)/\(bannerSlides.count)")
-                }
-                Button {
-                    selectSlide(bannerIndex == bannerSlides.count - 1 ? 0 : bannerIndex + 1)
-                } label: {
-                    Image(systemName: "chevron.right").frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .disabled(!canAdvance)
-                .accessibilityLabel("下一张首页主视觉")
-            } else {
-                ForEach(bannerSlides.indices, id: \.self) { index in
-                    Button {
-                        selectSlide(index)
-                    } label: {
-                        Capsule().fill(index == bannerIndex ? Brand.primary : Color.white.opacity(0.7))
-                            .frame(width: index == bannerIndex ? 18 : 7, height: 7)
-                            .frame(minWidth: 18, minHeight: 44).contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("切换到第 \(index + 1) 张主视觉")
-                    .accessibilityAddTraits(index == bannerIndex ? .isSelected : [])
-                }
-            }
-            if showPlayback {
-                Button(action: onBannerAutoplayToggle) {
-                    Text(bannerAutoplayEnabled ? "暂停" : "播放").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }
-                .accessibilityLabel(bannerAutoplayEnabled ? "暂停首页主视觉轮播" : "播放首页主视觉轮播")
+    private var carouselIndicator: some View {
+        HStack(spacing: 6) {
+            ForEach(bannerSlides.indices, id: \.self) { index in
+                Capsule().fill(index == bannerIndex ? Brand.primary : Color.white.opacity(0.85))
+                    .frame(width: index == bannerIndex ? 18 : 7, height: 7)
+                    .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
             }
         }
-        .buttonStyle(.plain)
-        .font(.system(size: 12)).foregroundStyle(.white)
-        .padding(.horizontal, 10).background(.black.opacity(0.65), in: Capsule())
-        .padding(.bottom, 62).frame(maxHeight: .infinity, alignment: .bottom).zIndex(5)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("第 \(bannerIndex + 1) 张主视觉，共 \(bannerSlides.count) 张")
+        .padding(.bottom, 62)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .allowsHitTesting(false)
+        .zIndex(5)
     }
 
     private func selectSlide(_ index: Int) {
